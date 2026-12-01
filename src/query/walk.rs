@@ -141,7 +141,12 @@
 //! bit by bit, which read a shared number's lower bits that the target
 //! decides). Each join of a batch is tried capped at the larger of
 //! [`DEFER_GROWTH`] times its operands' pairs, the floor any capped join
-//! has, and what the put-off test charges the target. Given up, the batch
+//! has, and what the put-off test charges the target at the pairs it
+//! stores, after its full pass where it had one: the test's reading before
+//! the pass lets the batch's joins make products the target never held
+//! (uai_mastermind_06_08_03_0015: a target of 1 667 pairs read at 140 224
+//! let joins summing nothing make 30 135 and 98 321 pairs, and the chain
+//! into the target then took half the walk). Given up, the batch
 //! would put each of the join's operands into the target instead, a join
 //! that walks the target; a join of the batch that makes no more than
 //! that costs no more than the join it saves. A batch whose joins stay
@@ -2103,7 +2108,11 @@ impl EvidenceWalk {
                 }
                 return Ok(false);
             }
-            Some(id) => growth.max(self.charged(self.batches[id].target) as u64),
+            Some(id) => {
+                let target = self.batches[id].target;
+                growth
+                    .max((self.slot_pairs[target] + LEVEL_PAIRS * self.scope_nodes(target)) as u64)
+            }
             None => growth,
         };
         let merge = self.chain_of.get(&out).and_then(|&(_, at, _)| at);
