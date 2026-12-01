@@ -103,17 +103,26 @@
 //! result over it is made further up in any case, and the pair test
 //! decides. The counts are taken once, when the observations are placed
 //! (`open_counts`). Rule P puts off `n` items of `rest` pairs beside a
-//! largest charged `c` where `rest <= c`, or where `n` joins into the
-//! largest, `n c`, cost no more than [`PUT_OFF_BELOW`] times `rest`: a
-//! batch whose joins are given up puts each item into the largest, a join
-//! that walks it (Ihler's BN_125
+//! largest of `p` pairs, charged `c`, where `rest <= p`, or where `rest`
+//! passes `c` and `n` joins into the largest, `n c`, cost no more than
+//! [`PUT_OFF_BELOW`] times `rest`: a batch whose joins are given up puts
+//! each item into the largest, a join that walks it (Ihler's BN_125
 //! under `families:0`: 16 391 factors of 1.84 M pairs put off beside a
 //! largest charged 1.23 M went into it one at a time; it grew to 3.93 M
 //! pairs at the root and the last join was refused memory, where the
 //! walk's largest formula without the put-off holds 627 K; BN_28's five
 //! of 14.4 M pairs beside 8.1 M, passed, make a last join of 3 times
 //! fewer instructions; DBN_11's and 1jer's many small items, rest under
-//! `c`, passed, half the walk's instructions).
+//! `p`, passed, half the walk's instructions). Items between `p` and
+//! `c`, heavier than the largest's pairs and lighter than its levels,
+//! pass nothing: the step's result is small, and passed, they reach the
+//! batches above as separate factors (three mastermind_03_08_05
+//! networks: about 20 nodes, each a largest of 12 pairs charged 100
+//! beside three items of 19, passed through parents that pass too and
+//! regrouped the root batch, whose joins made a 140 K to 230 K-pair
+//! product summing nothing; stepped, the walks take 0.50 to 0.84 of the
+//! instructions, and the passes of pedigree34, pedigree51 and DBN_11,
+//! all with `rest <= p`, stay).
 //!
 //! The test reads a summing join's result at the pairs it has before the
 //! full pass that `finish_join` runs on it ([`SETTLE_NODES`]), not after.
@@ -1629,13 +1638,15 @@ impl EvidenceWalk {
     /// Whether `node`, below the root, passes its largest item, `main`, up
     /// and puts off the others, `count` items of `rest` pairs: where its
     /// parent's step sums out every variable a step here would leave open
-    /// and the items are not many small ones that outweigh `main` (rule P),
-    /// or where they weigh little beside `main` (see the module doc).
+    /// and the items weigh no more than `main`'s pairs, or are few that
+    /// outweigh its charge (rule P), or where they weigh little beside
+    /// `main` (see the module doc).
     fn puts_off(&self, node: VtreeIdx, rest: usize, count: usize, main: usize) -> bool {
         let charged = self.charged(main);
         self.put_off
-            && ((rest <= charged
-                || count.saturating_mul(charged) <= PUT_OFF_BELOW.saturating_mul(rest))
+            && ((rest <= self.plan_size(main)
+                || charged < rest
+                    && count.saturating_mul(charged) <= PUT_OFF_BELOW.saturating_mul(rest))
                 && self
                     .open
                     .get(node.idx())
