@@ -30,10 +30,10 @@ impl Template {
         let mut w = w.clone();
         for &(fact, p) in &self.weights {
             let v = var_of[fact as usize].expect("a template's fact has a variable");
-            if let Some(local) = scope.local_of(v) {
-                w.pos[local.0 as usize] = p.p;
-                w.neg[local.0 as usize] = p.not;
-                w.one[local.0 as usize] = 1.0;
+            if scope.holds(v) {
+                w.pos[v.0 as usize] = p.p;
+                w.neg[v.0 as usize] = p.not;
+                w.one[v.0 as usize] = 1.0;
             }
         }
         w

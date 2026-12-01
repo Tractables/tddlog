@@ -6,7 +6,6 @@ use std::sync::Arc;
 use crate::evaluation::Evaluation;
 use crate::ground::GroundProgram;
 use crate::ground::deps::Deps;
-use crate::tp;
 use crate::vtree::{self, Kind};
 
 use super::policy::PROJECTED_DOUBLINGS;
@@ -25,9 +24,8 @@ pub(super) struct Trial {
     pub(super) built: Option<vtree::Layout>,
     /// What its layout is estimated to hold ([`vtree::build`]).
     pub(super) estimate: Option<vtree::Estimate>,
-    /// The vtree its last attempt ended on, with that attempt's projector
-    /// ([`tp::TddBackend::resume`]).
-    pub(super) kept: Option<tp::KeptProjector>,
+    /// The home its last attempt ended on ([`tp::TddBackend::resume`]).
+    pub(super) kept: Option<tididi::vtree::Home>,
     /// Its share of the work beside the other trials ([`super::policy::weight`]).
     pub(super) weight: u64,
     /// The work it may have spent by the end of its next turn.

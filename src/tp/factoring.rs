@@ -13,12 +13,9 @@ use super::stats::Op;
 use super::{CompileError, Formula, NegationSource, Reduce, TddBackend, VtreeScope};
 use crate::ground::{AtomId, AtomKind, GLit, GroundProgram, GroundRule};
 
-/// A branch of the factoring is built on its parent's scope projected to
-/// the variables its bodies mention only when that keeps at most this many
-/// tenths of the parent's variables; otherwise on the parent's scope, whose
-/// few extra levels the branch's operations then pay. Projecting at every
-/// branch makes most projections drop one variable, and the embeds back up
-/// copy many times the formulas' pairs (on bn_pathfinder).
+/// A branch of the factoring takes its parent's scope projected to the
+/// variables its bodies mention only when that keeps at most this many
+/// tenths of the parent's variables; otherwise its parent's scope.
 const NARROW_TENTHS: usize = 9;
 
 /// The factoring's bookkeeping arrays, indexed by variable and by literal
@@ -322,11 +319,11 @@ pub(super) type Negate<'a> =
 /// are over what the rules do not share.
 ///
 /// Deep in the recursion the bodies mention a few variables of a scope
-/// holding thousands, and an operation costs its levels whatever the
-/// formula depends on. So a branch whose bodies are over facts alone is
-/// built on the scope projected to those facts and embedded up when it is
-/// combined; a branch with a derived literal stays on its parent's scope,
-/// since the literal's formula spans its whole cone.
+/// holding thousands. A branch whose bodies are over facts alone takes the
+/// scope projected to those facts; a branch with a derived literal stays
+/// on its parent's scope, since the literal's formula spans its whole
+/// cone. Every formula sits on the projection of the variables it uses
+/// whatever its scope.
 pub(super) struct Factoring<'a> {
     pub(super) backend: &'a TddBackend<'a>,
     pub(super) gp: &'a GroundProgram,
@@ -364,12 +361,8 @@ pub(super) struct Factoring<'a> {
     /// at the read that brings its count of them to its last reader's
     /// bodies (`last_reads` in `compile.rs`). A fact's literal is built on
     /// the given scope; a derived literal's formula stays on its atom's
-    /// own scope, and the conjunction that reads it moves it onto the
-    /// given one ([`TddBackend::and_on`]), which leaves unbuilt the levels
-    /// the move adds where none of its variables is under them. An embed
-    /// first built every such level, and the conjunction then walked it:
-    /// a formula of a decision circuit holds a node or two a level, and
-    /// the scope it is read on often twice its own variables.
+    /// own scope, and the conjunction that reads it reads it there
+    /// ([`TddBackend::and_parts`]).
     pub(super) part: &'a mut dyn FnMut(GLit, u32, &VtreeScope) -> Result<Part, CompileError>,
 }
 
@@ -381,10 +374,9 @@ pub(super) fn placed_count(count: usize, own: &VtreeScope, on: &VtreeScope) -> u
 }
 
 impl Factoring<'_> {
-    /// `f` on `on`, which holds its scope.
-    pub(super) fn placed(&self, f: impl Into<Part>, on: &VtreeScope) -> Result<Tdd, CompileError> {
-        let Part(f, own) = f.into();
-        self.backend.embed_read(f, &own, on)
+    /// `f` as an owned formula, of any scope that holds its own.
+    pub(super) fn placed(&self, f: impl Into<Part>) -> Result<Tdd, CompileError> {
+        f.into().0.owned(self.backend)
     }
 
     pub(super) fn fact_literal(&self, l: GLit) -> Option<tididi::Literal> {
@@ -458,13 +450,13 @@ impl Factoring<'_> {
             Some(start) if derived => self.negated_bodies_on(bodies, &[], scope, Some(start)),
             Some(start) => {
                 let f = self.negated_bodies_of(bodies, &pairs, scope)?;
-                let r = self.backend.and_on((start, scope.clone()), f, scope)?;
+                let r = self.backend.and_parts((start, scope.clone()), f)?;
                 (self.count)(Op::And, 1);
                 Ok(r)
             }
             None => {
                 let f = self.negated_bodies_of(bodies, &pairs, scope)?;
-                self.placed(f, scope)
+                self.placed(f)
             }
         }
     }
@@ -653,8 +645,8 @@ impl Factoring<'_> {
         scope: &VtreeScope,
     ) -> Result<Option<Formula>, CompileError> {
         let with_bodies = with.len() as u32;
-        // The term is built on the scope of the bodies sharing `L`,
-        // `L` included, and embedded up.
+        // The term takes the scope of the bodies sharing `L`, `L`
+        // included.
         let own = self.scope_over(&with, &[], scope)?;
         // Every literal all of those bodies contain goes with `L`: the
         // term is `¬(L ∧ M ∧ ⋁_r (body_r \ L \ M))` with `M` the common
@@ -704,7 +696,7 @@ impl Factoring<'_> {
         for l in std::iter::once(shared).chain(common) {
             match self.fact_literal(l) {
                 Some(f) => {
-                    let p = self.placed(positive, &own)?;
+                    let p = self.placed(positive)?;
                     positive = (self.backend.and_clause(&own, p, &[f])?, own.clone());
                     (self.count)(Op::And, 1);
                 }
@@ -717,10 +709,10 @@ impl Factoring<'_> {
             if self.backend.is_zero(&lf.0) {
                 return Ok(None); // the literal is false: those bodies are false
             }
-            positive = (self.backend.and_on(lf, positive, &own)?, own.clone());
+            positive = (self.backend.and_parts(lf, positive)?, own.clone());
             (self.count)(Op::And, 1);
         }
-        let both = (self.watched)(self.placed(positive, &own)?, self.head)?;
+        let both = (self.watched)(self.placed(positive)?, self.head)?;
         let term = (self.negate)(self.term, both.into())?;
         Ok(Some((term, own)))
     }
@@ -743,14 +735,14 @@ impl Factoring<'_> {
             let (mut f, own) = terms.into_iter().next().unwrap();
             self.backend.minimize(&mut f, Reduce::Between)?;
             (self.count)(Op::Minimize, 1);
-            return self.placed((f, own), scope);
+            return self.placed((f, own));
         }
         let mut acc: Option<Formula> = None;
         for f in terms.into_iter().rev() {
             acc = Some(match acc {
                 None => f,
                 Some(a) => {
-                    let mut r = self.backend.and_on(f, a, scope)?;
+                    let mut r = self.backend.and_parts(f, a)?;
                     (self.count)(Op::And, 1);
                     self.backend.minimize(&mut r, Reduce::Between)?;
                     (self.count)(Op::Minimize, 1);
@@ -763,7 +755,7 @@ impl Factoring<'_> {
             });
         }
         match acc {
-            Some(a) => self.placed(a, scope),
+            Some(a) => self.placed(a),
             None => Ok(self.backend.one(scope)),
         }
     }

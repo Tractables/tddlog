@@ -54,13 +54,26 @@
 //! scope's vtree on top of its own pairs. A spine of nodes, each with a
 //! small factor beside the result coming up, then puts the factors off
 //! and joins them among themselves before they meet the result, where
-//! each met it at its own node. A summing walk drops the subtrees a join
-//! summed out from its result's scope but for a level over two leaves
-//! (`SumOut::collapse`), and the test charges such a result the nodes the
-//! dropped variables had as well: they stand for the factors it has met,
-//! which the plan reads, not for levels a join walks. Charged at its
-//! smaller scope, a result passes up less, and factors that put off would
-//! meet among themselves first are joined into it at their own nodes.
+//! each met it at its own node. A summing walk drops the variables a join
+//! summed out from its result's scope (`SumOut::collapse`), and the test
+//! charges such a result two nodes for each dropped variable, the nodes
+//! the variable had. Charged at its smaller scope, a result passes up
+//! less, and factors that put off would meet among themselves first are
+//! joined into it at their own nodes.
+//!
+//! The test reads a summing join's result at the pairs it has before the
+//! full pass that `finish_join` runs on it ([`SETTLE_NODES`]), not after.
+//! The pass merges the nodes above the regions the join made, and a walk
+//! without it, which minimizes only on the schedule, reads up to 28 times
+//! more pairs at the same node (1svy: a result of 106 291 pairs before the
+//! pass and 4 037 after, which without the pass held 114 579). Read after
+//! the pass, queen5_5_3's 24 089-pair result (51 925 without the pass) met
+//! the factors its node put off before they summed among themselves and
+//! made 14.9 M pairs, where passed up to the root it met their product in
+//! the count. A smallest-first step orders its items by the same reading:
+//! the plan that set the step aside read it, and ordered after the pass
+//! the step joined DBN_11's operands one at a time into a result that grew
+//! to 31.0 M pairs.
 //!
 //! The factors a child put off are conjoined among themselves, a batch,
 //! and their product meets the child's result, the batch's target. A node
@@ -195,8 +208,12 @@
 //! (`EvidenceWalk::settle_operands`): a result is only pruned off the full
 //! plan's schedule, and the twins a prune leaves multiply in the product
 //! the cap measures. A node's last join is then tried again if that freed
-//! a pair, its result minimized in full as well; a batch's join gives its
-//! batch up as before, on the smaller operands.
+//! a pair; a batch's join gives its batch up as before, on the smaller
+//! operands. The last join's result, tried again or waiting, is minimized
+//! in full when it is made: a summing walk's operands come from the full
+//! pass already, so the minimization frees nothing and the join waits, and
+//! its result was then only pruned (1qt9: the root's main, 23.0 M pairs
+//! pruned, 11.8 M minimized).
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -229,6 +246,17 @@ const LEVEL_PAIRS: usize = 8;
 /// this many times the result the last one was due on is a prune instead
 /// (see `EvidenceWalk::run`).
 const FULL_GROWTH: usize = 16;
+
+/// A summing join's result is minimized in full before the walk keeps it
+/// where it holds at most `SETTLE_NODES` nodes or over `SETTLE_GROWTH`
+/// times its operands' pairs; any other waits for the full plan. On
+/// pedigree51, with every such result minimized, 23 G of the walk's 34 G
+/// work units went to the twelve results over 1 M pairs that grew less
+/// than 8 times their operands, which it shrank by 2% at the median and 52%
+/// at most; the six over 64 times their operands it shrank by 13% to 74%
+/// for 1 G units, and queen5_5_3's one, 19 M pairs, by 22%.
+const SETTLE_NODES: usize = 1 << 20;
+const SETTLE_GROWTH: usize = 16;
 
 /// The pairs each operand of a node's last join reaches for the join to be
 /// tried capped, and the cap, a multiple of their pairs (see the module
@@ -274,11 +302,24 @@ impl Join {
     }
 }
 
-/// A join's result kept across a size stop, and whether it was reduced
-/// since: the walk resumes from it rather than joining again. A capped
-/// join of a batch keeps the batch and its cap (`EvidenceWalk::finish_join`).
+/// A join's scope, or the operands' scopes where it is their union and no
+/// live scope holds it. A join that happens leaves its result on that union
+/// (`Scopes::union_of_result`), and the union built before it would be built
+/// twice per join (rl_diamond_100000: 1.5 G instructions of 36.8 G); only a
+/// cap refusal reads it before.
+enum JoinScope {
+    Built(VtreeScope),
+    Union(VtreeScope, VtreeScope),
+}
+
+/// A join's result kept across a stop, whether its scope is still to be
+/// narrowed (`SumOut::collapse`), and whether it was reduced since: the
+/// walk resumes from it rather than joining again, as the join spent its
+/// operands. A capped join of a batch keeps the batch and its cap
+/// (`EvidenceWalk::finish_join`).
 struct PendingFormula {
     formula: Formula,
+    collapse: bool,
     reduced: bool,
     capped: Option<(usize, u64)>,
 }
@@ -366,60 +407,31 @@ fn top_chain(tree: &tididi::Vtree) -> (Vec<bool>, bool) {
     (chain, false)
 }
 
-/// A join's variables and its operands' renamings onto them, kept between
-/// joins: the walk makes one per join, tens of thousands of them on the
-/// small formulas of a large network.
-#[derive(Default)]
-struct Union {
-    vars: Vec<VarId>,
-    /// The local variable of `vars` each local variable of the first
-    /// operand, and of the second, goes to.
-    first: Vec<VarId>,
-    second: Vec<VarId>,
-}
-
-impl Union {
-    /// The union of `x` and `y`, ascending lists of distinct variables, and
-    /// where each of their variables lands in it.
-    fn merge(&mut self, x: &[VarId], y: &[VarId]) {
-        let Union {
-            vars,
-            first,
-            second,
-        } = self;
-        vars.clear();
-        first.clear();
-        second.clear();
-        let (mut i, mut j) = (0, 0);
-        while i < x.len() && j < y.len() {
-            let at = VarId(vars.len() as u32 + 1);
-            match x[i].cmp(&y[j]) {
-                std::cmp::Ordering::Less => {
-                    vars.push(x[i]);
-                    first.push(at);
-                    i += 1;
-                }
-                std::cmp::Ordering::Greater => {
-                    vars.push(y[j]);
-                    second.push(at);
-                    j += 1;
-                }
-                std::cmp::Ordering::Equal => {
-                    vars.push(x[i]);
-                    first.push(at);
-                    second.push(at);
-                    i += 1;
-                    j += 1;
-                }
+/// The union of `x` and `y`, ascending lists of distinct variables, into
+/// `vars`, which the walk keeps between joins: it makes one per join, tens
+/// of thousands of them on the small formulas of a large network.
+fn merge(vars: &mut Vec<VarId>, x: &[VarId], y: &[VarId]) {
+    vars.clear();
+    let (mut i, mut j) = (0, 0);
+    while i < x.len() && j < y.len() {
+        match x[i].cmp(&y[j]) {
+            std::cmp::Ordering::Less => {
+                vars.push(x[i]);
+                i += 1;
             }
-        }
-        for (rest, map) in [(&x[i..], first), (&y[j..], second)] {
-            for &v in rest {
-                map.push(VarId(vars.len() as u32 + 1));
-                vars.push(v);
+            std::cmp::Ordering::Greater => {
+                vars.push(y[j]);
+                j += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                vars.push(x[i]);
+                i += 1;
+                j += 1;
             }
         }
     }
+    vars.extend_from_slice(&x[i..]);
+    vars.extend_from_slice(&y[j..]);
 }
 
 /// The bottom-up evidence walk, with diagram operands in slots.
@@ -474,7 +486,7 @@ pub(super) struct EvidenceWalk {
     /// The place in its chain of each factor a batch made again took, which
     /// the products of that batch's joins carry.
     chain_order: FxHashMap<usize, usize>,
-    union: Union,
+    union: Vec<VarId>,
     /// The leaves of the vtree's top chain, by variable, whether it ends
     /// over a node that is not a leaf, and the pre-order spans of the vtree's
     /// nodes, made where a batch first has two parts to tell apart (module
@@ -501,6 +513,12 @@ pub(super) struct EvidenceWalk {
     /// products where they hold fewer pairs than their target's slot
     /// (`Some(target)`; see the module documentation).
     in_full: FxHashMap<usize, Option<usize>>,
+    /// Among `in_full`'s, the summing joins' results that only
+    /// [`SETTLE_NODES`] puts there, and what the put-off test reads of each
+    /// such result kept: its pairs before the pass, until another pass
+    /// rewrites its `slot_pairs` (see the module documentation).
+    sized_before_pass: FxHashSet<usize>,
+    plan_pairs: FxHashMap<usize, usize>,
     /// Where only the evidence formula's count is wanted, what the joins
     /// sum out (`super::sum_out`).
     sum_out: Option<SumOut>,
@@ -536,6 +554,11 @@ pub(super) struct Probe {
     pub(super) refuse_rooms: bool,
     pub(super) rooms: usize,
     pub(super) refused_unbatches: usize,
+    /// Every join that sums out is stopped once between the conjunction
+    /// and its result's collapse, and the stops.
+    pub(super) stop_collapses: bool,
+    pub(super) stopped_at: Option<usize>,
+    pub(super) stopped_collapses: usize,
 }
 
 impl EvidenceWalk {
@@ -562,7 +585,7 @@ impl EvidenceWalk {
             chain_of: FxHashMap::default(),
             chain_start: Vec::new(),
             chain_order: FxHashMap::default(),
-            union: Union::default(),
+            union: Vec::new(),
             chain,
             over_subtree,
             spans: Vec::new(),
@@ -574,6 +597,8 @@ impl EvidenceWalk {
             full_freed: true,
             full_due_on: 0,
             in_full: FxHashMap::default(),
+            sized_before_pass: FxHashSet::default(),
+            plan_pairs: FxHashMap::default(),
             sum_out: None,
             put_off: true,
             put_offs: 0,
@@ -605,7 +630,7 @@ impl EvidenceWalk {
 
     /// Takes from `compiled` the stored formula of each atom whose last
     /// read ([`Self::mark_last_reads`]) is still to come, to negate or
-    /// embed in place of a copy. A read that fails may have consumed its
+    /// join in place of a copy. A read that fails may have consumed its
     /// formula, and the walk cannot go on after an error.
     pub(super) fn take_last_reads(&mut self, compiled: &mut Compiled) -> bool {
         for i in self.next_observed..self.observed.len() {
@@ -620,11 +645,10 @@ impl EvidenceWalk {
         !self.taken.is_empty()
     }
 
-    /// The joins sum out what no later join reads, where no query reads the
-    /// evidence formula; the scopes are then weighted by the facts' weights
-    /// (`ScopeTable::weighted`).
-    pub(super) fn sum_out(&mut self, tree: &tididi::Vtree) {
-        self.sum_out = Some(SumOut::new(tree));
+    /// The joins sum out what no later join reads, under the facts'
+    /// weights `w`, where no query reads the evidence formula.
+    pub(super) fn sum_out(&mut self, tree: &tididi::Vtree, w: &crate::eval::Probabilities) {
+        self.sum_out = Some(SumOut::new(tree, w));
     }
 
     /// Whether a walk that puts nothing off may start over in place of
@@ -1109,13 +1133,16 @@ impl EvidenceWalk {
 
     /// The variables of all of `factors`, where there are more than two of
     /// them, each holds a formula on a scope of its own, and together they
-    /// hold at most [`SHARED_UP_TO`] variables. Their joins are then built on
-    /// the scope over all of them: it is projected once and each factor
-    /// embedded once, where joining two at a time on the union of the two
-    /// projects a scope and embeds both operands at every join. The order of
+    /// hold at most [`SHARED_UP_TO`] variables. Their joins then take the
+    /// scope over all of them, projected once, where joining two at a time
+    /// on the union of the two projects a scope at every join. The order of
     /// the joins is the same, and so are the functions they build.
+    ///
+    /// None in a walk that sums out: a result on the shared scope holds
+    /// each of its variables, so none of them could be summed out before
+    /// the group's last join.
     fn shared_scope(&self, factors: &[usize]) -> Option<Arc<[VarId]>> {
-        if factors.len() <= 2 {
+        if factors.len() <= 2 || self.sum_out.is_some() {
             return None;
         }
         let mut vars: Vec<VarId> = Vec::new();
@@ -1128,7 +1155,7 @@ impl EvidenceWalk {
         }
         vars.sort_unstable();
         vars.dedup();
-        (vars.len() <= SHARED_UP_TO).then(|| vars.into())
+        (!vars.is_empty() && vars.len() <= SHARED_UP_TO).then(|| vars.into())
     }
 
     /// Whether a node below the root passes its largest item, `main`, up
@@ -1137,11 +1164,21 @@ impl EvidenceWalk {
         self.put_off && PUT_OFF_BELOW * rest < self.charged(main)
     }
 
-    /// What the put-off test charges slot `id`: its pairs, and
+    /// What the put-off test charges slot `id`: its plan pairs, and
     /// [`LEVEL_PAIRS`] per node of its scope's vtree with the variables
     /// collapses dropped from it put back (see the module documentation).
     fn charged(&self, id: usize) -> usize {
-        self.slot_pairs[id] + LEVEL_PAIRS * self.scope_nodes(id)
+        self.plan_size(id) + LEVEL_PAIRS * self.scope_nodes(id)
+    }
+
+    /// The pairs the put-off test and a smallest-first step read of slot
+    /// `id`: before the full pass for a summing join's result, as stored
+    /// otherwise.
+    fn plan_size(&self, id: usize) -> usize {
+        self.plan_pairs
+            .get(&id)
+            .copied()
+            .unwrap_or(self.slot_pairs[id])
     }
 
     /// The nodes of the vtree of slot `id`'s scope, two more for each
@@ -1272,7 +1309,7 @@ impl EvidenceWalk {
                         continue;
                     }
                 }
-                self.finish_join(a, b, out, backend, sizes)?;
+                self.finish_join(a, b, out, backend, scopes, sizes)?;
             }
             let Some(&node) = self.nodes.get(self.next_node) else {
                 let main = self
@@ -1357,9 +1394,7 @@ impl EvidenceWalk {
                 let node = backend.lowest_over(&own);
                 let negations = (&mut sizes.negations, NegationSource::Evidence);
                 let formula = match taken {
-                    Some(f) => {
-                        compiled.taken_literal_formula(backend, &own, a, f, value, negations)?
-                    }
+                    Some(f) => compiled.taken_literal_formula(backend, a, f, value, negations)?,
                     None => {
                         copied = true;
                         compiled.literal_formula(backend, &own, a, value, negations)?
@@ -1387,7 +1422,7 @@ impl EvidenceWalk {
         let Some(Join::Smallest(mut items, out)) = self.joins.pop_front() else {
             unreachable!("the front join is of several slots");
         };
-        items.sort_by_key(|&id| self.slot_pairs[id]);
+        items.sort_by_key(|&id| self.plan_size(id));
         // A waiting result about to meet a partial product is joined first, and
         // the order taken on its size.
         if items.len() > 2
@@ -1466,43 +1501,43 @@ impl EvidenceWalk {
                     && self.last_joins.contains(&out)))
         .then(|| backend.engine.limits().armed().stop_rules())
         .filter(|outer| outer.after_pairs.is_none_or(|(pairs, _)| pairs > floor));
-        let (scope, merged) = self.join_scope(a, b, out, backend, scopes)?;
+        let scope = self.join_scope(a, b, out, backend, scopes)?;
         if let Some(so) = &self.sum_out {
-            so.check_scope(&scope);
+            so.check_scope(match &scope {
+                JoinScope::Built(s) => s.vars(),
+                JoinScope::Union(..) => Some(&self.union),
+            });
         }
-        let (first, second) = match merged {
-            true => (Some(&self.union.first[..]), Some(&self.union.second[..])),
-            false => (None, None),
-        };
-        // The walk keeps its operands until a result exists. `and_onto` gives
-        // them back when stopped, each on the scope it was left on, which may
-        // be its own; the retry's join scope is read off the slots again.
+        // The walk keeps its operands until a result exists. `and_restoring`
+        // gives them back when stopped, each on its own scope; the retry's
+        // join scope is read off the slots again.
         let (fa, fb) = (
             *self.slots[a].take().unwrap(),
             *self.slots[b].take().unwrap(),
         );
         // Where only the evidence's count is wanted, the join sums out what no
-        // later join reads (`SumOut`); an operand with a summed-out level
-        // makes a weighted join. Both run on the scope's weighted copy.
-        let weighted = fa.0.has_marginal_level() || fb.0.has_marginal_level();
+        // later join reads (`SumOut`); an operand on the weighted home
+        // (`SumOut::weighed`) makes a weighted join.
+        let weighted = fa.0.weights().is_some() || fb.0.weights().is_some();
         let pairs = self.slot_pairs[a] + self.slot_pairs[b];
-        let targets = match &mut self.sum_out {
+        let sums = match &mut self.sum_out {
             Some(so) => {
+                if cfg!(any(test, debug_assertions)) {
+                    let met = SumOut::leaf_in_region(&fa.0, &fb.0);
+                    assert!(
+                        met.is_none(),
+                        "join {a} + {b}: {met:?}, summed out, is a leaf"
+                    );
+                }
                 so.begin(a, b, &fa.1, &fb.1);
-                so.targets(&scope, pairs)
+                so.sums(pairs)
             }
-            None => Vec::new(),
+            None => None,
         };
-        let scope = match self.sum_out.is_some() && (weighted || !targets.is_empty()) {
-            true => scopes.weighted(&scope)?,
-            false => scope,
-        };
-        let mut join = |fa, fb| match (&mut self.sum_out, weighted, targets.is_empty()) {
-            (Some(so), _, false) => {
-                so.and_marginalizing(backend, (fa, first), (fb, second), &scope, &targets)
-            }
-            (Some(so), true, true) => so.and_onto(backend, (fa, first), (fb, second), &scope),
-            _ => backend.and_onto(fa, first, fb, second, &scope),
+        let mut join = |fa, fb| match (&mut self.sum_out, weighted, sums) {
+            (Some(so), _, Some(_)) => so.and_marginalizing(backend, fa, fb),
+            (Some(so), true, None) => so.and_restoring(backend, fa, fb),
+            _ => backend.and_restoring(fa, fb),
         };
         // A join that sums out its whole scope makes a weight: the nodes it
         // emits are folded away level by level, and neither the attempt's
@@ -1510,7 +1545,11 @@ impl EvidenceWalk {
         // the work stop and the memory budget alone (rus_20_40's last join,
         // 3.3 G units, was cut short six times by the cap and the work stop
         // in turn and built again each time).
-        let whole = targets.contains(&scope.vtree().root());
+        let whole = sums == Some(true);
+        let run = backend.engine.limits().armed().stop_rules();
+        let turn_cut = backend
+            .turn_end()
+            .filter(|_| cap.is_none() && !whole && run.after_pairs.is_none());
         let attempt = match cap {
             Some(outer) => {
                 let _cap = backend.engine.limits().edit(|c| {
@@ -1529,7 +1568,24 @@ impl EvidenceWalk {
                 });
                 join(fa, fb)
             }
-            None => join(fa, fb),
+            // An uncapped join runs on past the turn's end to the run's stop,
+            // twice the turn, while its result stays within the floor; past
+            // both, it is stopped there and done again in a later turn
+            // (mastermind64_5_8's `families:0`: a root join of 5.1 M and
+            // 1.4 M pairs, past its 26 M-pair floor at the turn's end, went
+            // on from 1.26 G units to 2.40 G and was lost there).
+            None => match turn_cut {
+                Some(end) => {
+                    let _past = backend.engine.limits().edit(|c| {
+                        let stop = c
+                            .stop_rules()
+                            .with_after_pairs(Some((floor, StopAt::WorkUnits(end))));
+                        c.with_stop_rules(stop)
+                    });
+                    join(fa, fb)
+                }
+                None => join(fa, fb),
+            },
         };
         if attempt.is_err()
             && let Some(so) = &mut self.sum_out
@@ -1550,6 +1606,10 @@ impl EvidenceWalk {
                 // batch's target built 13 more levels of 2M cells on the
                 // smaller scope, 7% of the run's instructions).
                 let (_, fa, fb) = *refused;
+                let scope = match scope {
+                    JoinScope::Built(s) => s,
+                    JoinScope::Union(sa, sb) => scopes.union(&self.union, &sa, &sb)?,
+                };
                 self.restore_operands(a, b, fa, fb, Some(&scope), backend)?;
                 backend.kept();
                 if let Some(c) = chain {
@@ -1568,30 +1628,51 @@ impl EvidenceWalk {
                 }
                 self.slot_pairs[out] = usize::try_from(floor).unwrap_or(usize::MAX);
                 self.last_joins.remove(&out);
+                self.in_full.insert(out, None);
                 self.waiting.insert(out, (a, b));
                 self.joins.pop_front();
                 return Ok(false);
             }
             Err(refused) => {
                 let (e, fa, fb) = *refused;
+                // Cut at the turn's end, the join is charged what it would
+                // have spent up to the run's stop, so that the trial's turns
+                // and targets are those of a run that lost it there
+                // (pgrid18_17: charged only to the turn's end, `families:0`'s
+                // next target was a doubling short of the join, and `closed`
+                // and `td` took 0.66 G units of turns before it).
+                if turn_cut.is_some()
+                    && matches!(e, CompileError::Tdd(OperationError::Stopped))
+                    && let Some(StopAt::WorkUnits(stop)) = run.unconditional
+                    && backend.work_units() < stop
+                {
+                    backend.cut_short(stop - backend.work_units());
+                }
                 self.restore_operands(a, b, fa, fb, None, backend)?;
                 return Err(e);
             }
         };
-        // A summed-out subtree leaves the scope but for one leaf of each
-        // side (`SumOut::collapse`), except on the last join, which only
-        // counting reads, and in a group built on one shared scope, whose
-        // next join would place the result there again.
-        let (formula, scope) = match &mut self.sum_out {
-            Some(so)
-                if !last && !self.shared.contains_key(&out) && formula.has_marginal_level() =>
-            {
-                so.collapse(backend, scopes, formula, scope)?
-            }
-            _ => (formula, scope),
+        // A summed-out subtree leaves the scope but for the formula's own
+        // leaves (`SumOut::collapse`), except on the last join, which only
+        // counting reads. Nodes above a region the join made can be equal,
+        // and only a full pass merges them; the library leaves that to its
+        // caller. Both happen in `finish_join`, where a stop keeps the result.
+        let scope = match scope {
+            JoinScope::Built(s) => s,
+            JoinScope::Union(sa, sb) => scopes.union_of_result(&self.union, &sa, &sb, &formula)?,
         };
+        let marginal = !last && self.sum_out.is_some() && formula.has_marginal_level();
+        if marginal
+            && sums.is_some()
+            && (backend.nodes(&formula) <= SETTLE_NODES
+                || backend.size(&formula) > SETTLE_GROWTH * pairs)
+            && self.in_full.insert(out, None).is_none()
+        {
+            self.sized_before_pass.insert(out);
+        }
         self.pending = Some(PendingFormula {
             formula: (formula, scope),
+            collapse: marginal,
             reduced: false,
             capped: batch.filter(|_| cap.is_some()).map(|id| (id, floor)),
         });
@@ -1623,6 +1704,7 @@ impl EvidenceWalk {
             backend.minimize(f, Reduce::Settled)?;
             let after = backend.size(f);
             self.slot_pairs[id] = after;
+            self.plan_pairs.remove(&id);
             freed |= after < before;
         }
         backend.kept();
@@ -1665,40 +1747,40 @@ impl EvidenceWalk {
         out: usize,
         backend: &TddBackend,
         scopes: &Scopes,
-    ) -> Result<(VtreeScope, bool), CompileError> {
+    ) -> Result<JoinScope, CompileError> {
         let (_, sa) = self.slots[a].as_deref().unwrap();
         let (_, sb) = self.slots[b].as_deref().unwrap();
         let shared = self.shared.get(&out).filter(|_| !sa.same(sb));
-        // Both are ascending and distinct: merged, not sorted, and each
-        // operand's renaming onto the union read off the merge.
         let merged = !sa.same(sb)
             && shared.is_none()
             && match (sa.vars(), sb.vars()) {
                 (Some(x), Some(y)) => {
-                    self.union.merge(x, y);
+                    merge(&mut self.union, x, y);
                     true
                 }
                 _ => false,
             };
-        let scope = if sa.same(sb) {
+        Ok(JoinScope::Built(if sa.same(sb) {
             sa.clone()
         } else if let Some(vars) = shared {
             scopes.over(vars)?
         } else if merged {
-            scopes.over(&self.union.vars)?
+            match scopes.held(&self.union, sa) {
+                Some(scope) => scope,
+                None => return Ok(JoinScope::Union(sa.clone(), sb.clone())),
+            }
         } else {
             backend.global()
-        };
-        Ok((scope, merged))
+        }))
     }
 
     /// Puts the operands of a join that did not happen back in slots `a` and
-    /// `b`, each moved onto `onto` where given; a refused move leaves that
-    /// operand on its own scope and is the error returned. An operand with a
-    /// summed-out level stays on its own scope: a move refuses it, and the
-    /// next join places it by its values (`SumOut::and_onto`). A join stopped
-    /// while placing it hands it back there (uai mastermind_05_08_03_0002,
-    /// whose capped chain into a target of no pairs stops at once).
+    /// `b`, each on `onto` where given and on its own scope otherwise; the
+    /// diagrams stay as they are. One on the weighted home keeps its own
+    /// scope: it holds its variables for the summing walk until it meets
+    /// a partner, and on the join's scope it would hold the partner's too
+    /// (uai mastermind_05_08_03_0002, whose capped chain into a target of
+    /// no pairs stops at once).
     fn restore_operands(
         &mut self,
         a: usize,
@@ -1709,28 +1791,18 @@ impl EvidenceWalk {
         backend: &TddBackend,
     ) -> Result<(), CompileError> {
         let (fa, fb) = (fa.owned(backend)?, fb.owned(backend)?);
-        let mut refused = None;
-        let mut moved = |(f, own): Formula| match onto {
-            Some(scope) if refused.is_none() && !own.same(scope) && !f.has_marginal_level() => {
-                match backend.embed_moving(f, &own, scope, None) {
-                    Ok(f) => (f, scope.clone()),
-                    Err(r) => {
-                        let (e, f) = *r;
-                        refused = Some(e);
-                        (f, own)
-                    }
-                }
-            }
+        let placed = |(f, own): Formula| match onto {
+            Some(scope) if f.weights().is_none() => (f, scope.clone()),
             _ => (f, own),
         };
-        let (fa, fb) = (moved(fa), moved(fb));
+        let (fa, fb) = (placed(fa), placed(fb));
         if let Some(so) = &mut self.sum_out {
             so.enter(&fa.1);
             so.enter(&fb.1);
         }
         self.slots[a] = Some(Box::new(fa));
         self.slots[b] = Some(Box::new(fb));
-        refused.map_or(Ok(()), Err)
+        Ok(())
     }
 
     /// Reduces the pending result of the front join, of slots `a` and `b`,
@@ -1764,15 +1836,28 @@ impl EvidenceWalk {
         b: usize,
         out: usize,
         backend: &TddBackend,
+        scopes: &Scopes,
         sizes: &mut QuerySizes,
     ) -> Result<(), CompileError> {
         let last = self.at_last_join();
         let pending = self.pending.as_mut().unwrap();
+        if pending.collapse {
+            #[cfg(test)]
+            if self.probe.stop_collapses && self.probe.stopped_at != Some(out) {
+                self.probe.stopped_at = Some(out);
+                self.probe.stopped_collapses += 1;
+                return Err(CompileError::Tdd(OperationError::Stopped));
+            }
+            let so = self.sum_out.as_mut().expect("a join summed out");
+            let (f, scope) = &mut pending.formula;
+            *scope = so.collapse(scopes, f, scope.clone())?;
+            pending.collapse = false;
+        }
         // A count visits every node of every level: the result's size is
         // counted once, after its reduction, which the full plan's yield reads
         // too.
         let mut counted = None;
-        let settle = match self.in_full.remove(&out) {
+        let settle = match self.in_full.get(&out).copied() {
             Some(None) => true,
             Some(Some(target)) => backend.size(&pending.formula.0) < self.slot_pairs[target],
             None => false,
@@ -1780,6 +1865,9 @@ impl EvidenceWalk {
         if !pending.reduced && !last {
             let f = &mut pending.formula.0;
             if settle {
+                if self.sized_before_pass.remove(&out) {
+                    self.plan_pairs.insert(out, backend.size(f));
+                }
                 backend.minimize(f, Reduce::Settled)?;
                 counted = Some(backend.size(f));
             } else {
@@ -1807,6 +1895,7 @@ impl EvidenceWalk {
             }
         }
         pending.reduced = true;
+        self.in_full.remove(&out);
         let size = counted.unwrap_or_else(|| backend.size(&pending.formula.0));
         if let Some(so) = &mut self.sum_out {
             so.commit(a, b, out, &pending.formula.1);
@@ -1854,7 +1943,7 @@ impl EvidenceWalk {
             .remove(&node.idx())
             .unwrap_or_default()
             .into_iter()
-            .map(|id| (id, self.slot_pairs[id]))
+            .map(|id| (id, self.plan_size(id)))
             .collect();
         let own = items.len();
         let mut put_off = Vec::new();
@@ -1862,7 +1951,7 @@ impl EvidenceWalk {
             let (l, r) = tree.children(node);
             for c in [l, r] {
                 if let Some(b) = self.built.remove(&c.idx()) {
-                    items.push((b.main, self.slot_pairs[b.main]));
+                    items.push((b.main, self.plan_size(b.main)));
                     put_off.push((b.put_off, b.put_off_size, b.groups));
                 }
             }
@@ -2023,13 +2112,10 @@ mod tests {
     }
 
     /// A join's union is the ascending list of the variables of both
-    /// operands, and each operand's renaming sends its `i`th variable to
-    /// that variable's place in the union, counted from one: the renaming
-    /// an embed onto the union's scope looks up. One `Union` serves every
-    /// pair in turn, as it does in the walk.
+    /// operands, merged into one vector the walk keeps.
     #[test]
-    fn a_union_renames_each_operand_onto_its_variables() {
-        let mut union = Union::default();
+    fn a_union_is_the_variables_of_both_operands() {
+        let mut union = Vec::new();
         let mut state = 0x2545_F491_4F6C_DD1Du64;
         let mut next = move || {
             state ^= state << 13;
@@ -2046,18 +2132,11 @@ mod tests {
                     .collect()
             };
             let (x, y) = (pick(next()), pick(next()));
-            union.merge(&x, &y);
+            merge(&mut union, &x, &y);
             let mut expected: Vec<VarId> = x.iter().chain(&y).copied().collect();
             expected.sort_unstable();
             expected.dedup();
-            assert_eq!(union.vars, expected, "x {x:?} y {y:?}");
-            for (operand, map) in [(&x, &union.first), (&y, &union.second)] {
-                let places: Vec<VarId> = operand
-                    .iter()
-                    .map(|v| VarId(expected.binary_search(v).unwrap() as u32 + 1))
-                    .collect();
-                assert_eq!(*map, places, "x {x:?} y {y:?}");
-            }
+            assert_eq!(union, expected, "x {x:?} y {y:?}");
         }
     }
 }

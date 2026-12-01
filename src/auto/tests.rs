@@ -553,16 +553,17 @@ fn closed_then_td() -> Vec<Kind> {
 
 #[test]
 fn a_small_compile_cannot_win_before_its_evidence_fits() {
+    const N: usize = 40;
     let mut source = String::new();
     // Each observed fact queried, so that the evidence is not dropped
     // as detached (src/ground/detach.rs).
-    for i in 0..13 {
+    for i in 0..N {
         source.push_str(&format!("0.5::f({i}).\nquery(f({i})).\n"));
-        if i < 12 {
+        if i < N - 1 {
             source.push_str(&format!("evidence(f({i}),true).\n"));
         }
     }
-    source.push_str("query(\\+f(12)).\n");
+    source.push_str(&format!("query(\\+f({})).\n", N - 1));
     let gp = regress(&source);
     // The smallest first turn, which the compile must outgrow: a library
     // that charges less work for it would let a larger one finish it.
@@ -582,9 +583,9 @@ fn a_small_compile_cannot_win_before_its_evidence_fits() {
     );
     assert!(!run.kind.indicators());
     let answers = run.results.unwrap();
-    assert_eq!(answers.len(), 14);
+    assert_eq!(answers.len(), N + 1);
     for (i, r) in answers.iter().enumerate() {
-        let expected = if i < 12 { 1.0 } else { 0.5 };
+        let expected = if i < N - 1 { 1.0 } else { 0.5 };
         assert!((r.probability - expected).abs() < 1e-12, "{r:?}");
     }
 }

@@ -10,12 +10,15 @@ mod sum_out;
 mod walk;
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::time::Instant;
 
-use tididi::Tdd;
+use std::sync::Arc;
+
 use tididi::limits::SparseRoute;
 use tididi::vtree::{VarId, VtreeIdx};
+use tididi::{Tdd, Vtree};
 
 use crate::eval::{Count, Counted, Counts, Probabilities, Value};
 use crate::ground::{AtomId, GroundProgram};
@@ -117,14 +120,13 @@ pub struct QuerySizes {
     pub names_expanded: usize,
     /// The work units settling the names took, in the query phase's.
     pub names_work: u64,
-    /// The evidence walk's joins that summed out finished subtrees as they
+    /// The evidence walk's joins that summed out finished variables as they
     /// were built, and its other joins with an operand that carried the
     /// facts' weights, where no query reads the evidence formula
     /// (`query::sum_out`).
     pub summing_joins: usize,
     pub weighted_joins: usize,
-    /// The variables of summed-out subtrees the walk dropped from its
-    /// results' scopes, keeping one leaf of each side of each subtree
+    /// The summed-out variables the walk dropped from its results' scopes
     /// (`SumOut::collapse`).
     pub collapsed_variables: usize,
 }
@@ -176,6 +178,14 @@ pub(crate) struct QueryEvaluation {
 
 impl QueryEvaluation {
     pub(crate) fn new(gp: &GroundProgram, backend: &TddBackend, compiled: &Compiled) -> Self {
+        let mut scopes = ScopeTable::default();
+        for scope in &compiled.scopes {
+            if let Some(vars) = scope.vars()
+                && scopes.get(vars).is_none()
+            {
+                scopes.insert(scope);
+            }
+        }
         // The links of names expanded are not observed (`tp::settle`).
         let dropped = &compiled.for_queries.dropped;
         let observed = gp
@@ -194,20 +204,9 @@ impl QueryEvaluation {
         }
         // Where no query reads the evidence formula, only its count is
         // wanted, and the walk sums out what no later join reads.
-        // A join that sums out, or meets a summed-out operand, runs on the
-        // weighted copy of its scope (`ScopeTable::weighted`).
         let mut walk = EvidenceWalk::new(observed, &backend.vtree());
-        let mut scopes = ScopeTable::default();
-        for scope in &compiled.scopes {
-            if let Some(vars) = scope.vars()
-                && scopes.get(vars).is_none()
-            {
-                scopes.insert(scope);
-            }
-        }
         if gp.queries.iter().all(|(_, id, _)| id.is_none()) {
-            walk.sum_out(&backend.vtree());
-            scopes.weigh(sum_out::fact_weights(&weights));
+            walk.sum_out(&backend.vtree(), &weights);
         }
         // The formulas read after the walk: those the ties stand on, and the
         // queries', as themselves or through a template.
@@ -288,7 +287,7 @@ impl QueryEvaluation {
     }
 
     /// Hands the evidence walk the stored formulas of the atoms it reads
-    /// last ([`EvidenceWalk::take_last_reads`]), to negate or embed rather
+    /// last ([`EvidenceWalk::take_last_reads`]), to negate or join rather
     /// than copy: of each atom observed that no query reads, as itself or
     /// through a template, and no tie stands on. For the phase's last run
     /// only ([`crate::evaluation::Evaluation`]):
@@ -361,10 +360,10 @@ impl QueryEvaluation {
         };
         let evidence = match evidence {
             None => None,
-            Some((e, scope)) => {
+            Some((e, _)) => {
                 // The evidence's weights, restricted to its scope once: every
                 // literal query reads them.
-                let w = weights.restrict(scope.vars());
+                let w = weights.clone();
                 sizes.evidence = backend.size(e);
                 sizes.evidence_implicit = backend.implicit_size(e);
                 sizes.record(sizes.evidence);
@@ -385,7 +384,6 @@ impl QueryEvaluation {
                 }
                 Some(Evidence {
                     e,
-                    scope,
                     weights: w,
                     mass,
                 })
@@ -440,9 +438,8 @@ impl QueryEvaluation {
 }
 
 /// The scopes the query phase builds formulas on, interned like the
-/// compiler's, and the compiler's put in first: two formulas end up on one
-/// vtree allocation whenever they hold the same variables, which is what
-/// makes an embed between them free.
+/// compiler's, and the compiler's put in first: two scopes over the same
+/// variables are one vtree allocation.
 struct Scopes<'a> {
     backend: &'a TddBackend<'a>,
     compiled: &'a Compiled,
@@ -463,10 +460,67 @@ impl Scopes<'_> {
         Ok(scope)
     }
 
-    /// The copy of `scope` weighted by the facts' weights
-    /// ([`ScopeTable::weighted`]).
-    fn weighted(&self, scope: &VtreeScope) -> Result<VtreeScope, CompileError> {
-        self.table.borrow_mut().weighted(scope)
+    /// [`Scopes::over`] the variables `vars` of `a` and `b`, where it is
+    /// built, by `Vtree::union`.
+    fn union(
+        &self,
+        vars: &[VarId],
+        a: &VtreeScope,
+        b: &VtreeScope,
+    ) -> Result<VtreeScope, CompileError> {
+        if let Some(scope) = self.held(vars, a) {
+            return Ok(scope);
+        }
+        self.built(vars, a, b, Vtree::union(a.vtree(), b.vtree())?)
+    }
+
+    /// The scope [`Scopes::union`] gives where it builds nothing.
+    fn held(&self, vars: &[VarId], a: &VtreeScope) -> Option<VtreeScope> {
+        if vars.is_empty() {
+            return Some(a.clone());
+        }
+        self.table.borrow().get(vars)
+    }
+
+    /// [`Scopes::union`] where [`Scopes::held`] gave nothing, read off
+    /// `f`, the conjunction of formulas on `a` and `b`, where its vtree is
+    /// that union: an unweighted conjunction lives on the union projection of
+    /// its operands' diagrams, and holding every variable of `a` and `b` it
+    /// is theirs.
+    fn union_of_result(
+        &self,
+        vars: &[VarId],
+        a: &VtreeScope,
+        b: &VtreeScope,
+        f: &Tdd,
+    ) -> Result<VtreeScope, CompileError> {
+        if f.weights().is_some() || f.vtree().num_leaves() as usize != vars.len() {
+            return self.union(vars, a, b);
+        }
+        let scope = self.built(vars, a, b, Arc::clone(f.vtree()))?;
+        debug_assert!(
+            scope
+                .vtree()
+                .same_tree(&Vtree::union(a.vtree(), b.vtree()).unwrap())
+        );
+        Ok(scope)
+    }
+
+    fn built(
+        &self,
+        vars: &[VarId],
+        a: &VtreeScope,
+        b: &VtreeScope,
+        union: Arc<Vtree>,
+    ) -> Result<VtreeScope, CompileError> {
+        // One holding the other is a scope the table does not hold, and
+        // `over` would make a new one.
+        let scope = match Arc::ptr_eq(&union, a.vtree()) || Arc::ptr_eq(&union, b.vtree()) {
+            true => self.backend.scope(vars)?,
+            false => VtreeScope::new(union, vars),
+        };
+        self.table.borrow_mut().insert(&scope);
+        Ok(scope)
     }
 
     /// The smallest scope the formula of atom `a` lives on: its component's
@@ -485,10 +539,9 @@ impl Scopes<'_> {
     }
 }
 
-/// The evidence formula on its scope, with its weights there and its mass.
+/// The evidence formula, with its weights and its mass.
 struct Evidence<'a> {
     e: &'a Tdd,
-    scope: &'a VtreeScope,
     weights: Probabilities,
     mass: Count,
 }
@@ -514,13 +567,7 @@ fn evidence_mass(
             .engine
             .weighted_value(e)?
             .expect("a summed-out evidence formula carries its weights");
-        let mass = value
-            .as_scaled()
-            .expect("the walk sums out in scaled floats");
-        return Ok(match mass.mantissa() {
-            0.0 => Count::ZERO,
-            m => Count::new(m).shifted(mass.exponent()),
-        });
+        return Ok(scaled(&value));
     }
     if counted.is_none() {
         let c = CountedEvidence::new(e, w, &mut sizes.recounts)?;
@@ -528,6 +575,17 @@ fn evidence_mass(
         *counted = Some(c);
     }
     Ok(counted.as_ref().unwrap().total(e))
+}
+
+/// A weighted value of the walk's, which sums out in scaled floats.
+fn scaled(value: &tididi::diagram::WeightValue) -> Count {
+    let s = value
+        .as_scaled()
+        .expect("the walk sums out in scaled floats");
+    match s.mantissa() {
+        0.0 => Count::ZERO,
+        m => Count::new(m).shifted(s.exponent()),
+    }
 }
 
 /// What answering the queries of one run reads, and what it keeps between
@@ -560,7 +618,7 @@ struct Answers<'a> {
     sizes: &'a mut QuerySizes,
 }
 
-impl Answers<'_> {
+impl<'a> Answers<'a> {
     /// `P(l | e)` for the literal `l` of polarity `positive` on `a`.
     ///
     /// The stored formula of a query atom is counted as it is. A query of
@@ -615,18 +673,10 @@ impl Answers<'_> {
         let Some(v) = self.compiled.var_of[fact as usize] else {
             return Ok(None);
         };
-        let local = match ev.scope.vars() {
-            None => Some(v.0 as usize),
-            Some(vars) => vars.iter().position(|&w| w == v).map(|i| i + 1),
-        };
-        let (Some(x), Some(c)) = (local, self.counted.as_mut()) else {
+        let (Some(leaf), Some(c)) = (ev.e.vtree().leaf_of(v), self.counted.as_mut()) else {
             return Ok(None);
         };
-        let var = VarId(x as u32);
-        let leaf =
-            ev.e.vtree()
-                .leaf_of(var)
-                .expect("a scope's variables are its leaves");
+        let var = v;
         loop {
             let p = match &c.counted {
                 Counts::Plain(plain) => {
@@ -698,8 +748,8 @@ impl Answers<'_> {
     }
 
     /// `P(l | e)`: the formula of `l` counted where it was built, walked
-    /// against the counted evidence, which reads its embedding onto the
-    /// evidence's scope off the map of its variables.
+    /// against the counted evidence, which reads it on the evidence's
+    /// projection off the map of its variables.
     fn count_against(
         &mut self,
         a: AtomId,
@@ -716,15 +766,7 @@ impl Answers<'_> {
             .as_mut()
             .expect("the evidence is counted where a query reads it");
         let e_vtree = ev.e.vtree();
-        let leaf_in_e = |v: VarId| {
-            let global = q_scope.vars().map_or(v, |vars| vars[v.0 as usize - 1]);
-            let local = ev.scope.local_of(global)?;
-            Some(
-                e_vtree
-                    .leaf_of(local)
-                    .expect("a scope's variables are its leaves"),
-            )
-        };
+        let leaf_in_e = |v: VarId| e_vtree.leaf_of(v);
         // The walk's work charged to the engine's work clock, so a
         // trial's work budget covers them, once: a walk again in counts is
         // not charged.
@@ -780,11 +822,14 @@ impl Answers<'_> {
 
     /// The weights on `scope`, under the probabilities `template` gives
     /// where it answers the query.
-    fn weights_on(&self, scope: &VtreeScope, template: Option<&Template>) -> Probabilities {
-        let w = self.weights.restrict(scope.vars());
+    fn weights_on(
+        &self,
+        scope: &VtreeScope,
+        template: Option<&Template>,
+    ) -> Cow<'a, Probabilities> {
         match template {
-            Some(t) => t.weights(&w, &self.compiled.var_of, scope),
-            None => w,
+            Some(t) => Cow::Owned(t.weights(self.weights, &self.compiled.var_of, scope)),
+            None => Cow::Borrowed(self.weights),
         }
     }
 }
@@ -1249,6 +1294,238 @@ mod tests {
     }
 
     #[test]
+    fn a_summing_walk_stopped_before_a_collapse_keeps_the_join() {
+        // A chain of facts f(0..n), each neighbouring pair's parity
+        // observed: the walk sums out each fact once no later join reads
+        // it. Each such join is stopped once after the conjunction spent
+        // its operands, and the walk resumed. Hand computed by the forward
+        // recursion over the chain.
+        let n = 12;
+        let p = |i: usize| 0.3 + 0.1 * (i % 5) as f64;
+        let odd = |i: usize| i % 3 != 1;
+        let mut source = String::new();
+        for i in 0..n {
+            source.push_str(&format!("{}::f({i}).\n", p(i)));
+        }
+        for i in 0..n - 1 {
+            let j = i + 1;
+            source.push_str(&format!(
+                "c({i}) :- f({i}), \\+f({j}).\nc({i}) :- \\+f({i}), f({j}).\n\
+                 evidence(c({i}), {}).\n",
+                odd(i)
+            ));
+        }
+        let mut alpha = [p(0), 1.0 - p(0)];
+        for i in 0..n - 1 {
+            let (t, f) = (p(i + 1), 1.0 - p(i + 1));
+            alpha = if odd(i) {
+                [alpha[1] * t, alpha[0] * f]
+            } else {
+                [alpha[0] * t, alpha[1] * f]
+            };
+        }
+        let expected = alpha[0] + alpha[1];
+        let gp = crate::ground::ground(
+            &crate::syntax::parse_program(&source).unwrap(),
+            &GroundOptions {
+                detach: false,
+                ..GroundOptions::default()
+            },
+        )
+        .unwrap();
+        let (
+            crate::vtree::Layout {
+                vtree: tree, order, ..
+            },
+            _,
+        ) = crate::vtree::build(&gp, &crate::ground::deps::Deps::of(&gp), Kind::Closed).unwrap();
+        let mut stopped = 0;
+        for stop in [false, true] {
+            let mass = tree.context().run(|engine| {
+                let backend = TddBackend::new(engine, tree.clone());
+                let mut compiled = compile(
+                    &gp,
+                    fact_variables(&gp, &order),
+                    Formulation::Dual,
+                    &backend,
+                    Projection::default(),
+                )
+                .unwrap();
+                let mut state = QueryEvaluation::new(&gp, &backend, &compiled);
+                state.walk.probe.stop_collapses = stop;
+                loop {
+                    match state.run(&gp, &backend, &mut compiled) {
+                        Err(CompileError::Tdd(OperationError::Stopped)) if stop => {}
+                        result => {
+                            result.unwrap();
+                            break;
+                        }
+                    }
+                }
+                stopped += state.walk.probe.stopped_collapses;
+                state.evidence_mass()
+            });
+            let p = (gp.weight * mass).normalized().to_f64();
+            assert!((p - expected).abs() < 1e-12, "P(e) = {p}, stop {stop}");
+        }
+        assert!(stopped > 0, "no join summed out");
+    }
+
+    #[test]
+    fn no_join_sums_out_a_variable_a_later_operand_has_as_a_leaf() {
+        // A weighted CNF whose walk conjoins a group of factors. On the
+        // group's shared scope each result would have a leaf for every
+        // variable of it, also those its observations do not read, and a
+        // join that summed such a variable into a region would leave the
+        // group's next join with a leaf in it, which the conjunction
+        // refuses. The walk's check at each join (`SumOut::leaf_in_region`)
+        // holds; P(e) by enumeration of the 2^10 worlds.
+        let clauses = [
+            "\\+x(9), x(2), \\+x(7)",
+            "x(8), \\+x(9), x(6), \\+x(7)",
+            "x(9), x(5), x(6)",
+            "x(1), x(4), \\+x(6)",
+            "\\+x(7), \\+x(9)",
+            "\\+x(9), \\+x(10), \\+x(1)",
+            "\\+x(10), \\+x(9)",
+            "x(9), \\+x(1)",
+            "\\+x(10), \\+x(1), \\+x(2), x(3)",
+            "\\+x(1), \\+x(10)",
+            "x(10), x(2)",
+            "\\+x(1), x(2), \\+x(3), \\+x(4)",
+        ];
+        let p = [0.3, 0.2, 0.2, 0.5, 0.5, 0.2, 0.5, 0.5, 0.2, 0.5];
+        let mut source = String::new();
+        for (v, q) in p.iter().enumerate() {
+            source.push_str(&format!("{q}::x({}).\n", v + 1));
+        }
+        for (j, body) in clauses.iter().enumerate() {
+            source.push_str(&format!(
+                "violated({j}) :- {body}.\nevidence(violated({j}), false).\n"
+            ));
+        }
+        let gp = crate::ground::ground(
+            &crate::syntax::parse_program(&source).unwrap(),
+            &GroundOptions {
+                detach: false,
+                classes: true,
+                defined: false,
+                ..GroundOptions::default()
+            },
+        )
+        .unwrap();
+        let options = crate::Options {
+            strategy: crate::Strategy::Auto,
+            projection: Some(Projection::default()),
+            ..crate::Options::default()
+        };
+        let run = crate::solve_ground(gp, &options).unwrap();
+        let p_e = run.evidence_probability.expect("P(e)").to_f64();
+        assert!((p_e - 0.1678).abs() < 1e-12, "P(e) = {p_e}");
+    }
+
+    #[test]
+    fn a_collapse_that_drops_every_variable_leaves_its_result_on_no_variable() {
+        // Inconsistent evidence whose walk sums every variable of a join's
+        // result into regions: the result's scope then holds no variable,
+        // where `Scopes::over` of none is the whole program, whose variables
+        // the walk's check at each join (`SumOut::check_scope`) finds summed
+        // out.
+        let clauses = [
+            "x(6)",
+            "\\+x(4)",
+            "\\+x(5), x(4)",
+            "x(4), \\+x(1)",
+            "x(8), x(3)",
+            "\\+x(7)",
+            "x(5), \\+x(8), \\+x(1)",
+            "\\+x(5)",
+            "\\+x(4), \\+x(2), x(1)",
+            "\\+x(6)",
+            "\\+x(8)",
+            "x(6)",
+            "x(1), x(4), \\+x(2)",
+            "\\+x(1)",
+            "\\+x(3), x(1), x(3)",
+        ];
+        let p = [0.8, 0.4, 0.2, 0.7, 0.5, 0.5, 0.7, 0.6];
+        let mut source = String::new();
+        for (v, q) in p.iter().enumerate() {
+            source.push_str(&format!("{q}::x({}).\n", v + 1));
+        }
+        for (j, body) in clauses.iter().enumerate() {
+            source.push_str(&format!(
+                "violated({j}) :- {body}.\nevidence(violated({j}), false).\n"
+            ));
+        }
+        let gp = crate::ground::ground(
+            &crate::syntax::parse_program(&source).unwrap(),
+            &GroundOptions {
+                detach: false,
+                classes: true,
+                defined: false,
+                ..GroundOptions::default()
+            },
+        )
+        .unwrap();
+        let options = crate::Options {
+            strategy: crate::Strategy::Auto,
+            projection: Some(Projection::default()),
+            ..crate::Options::default()
+        };
+        let run = crate::solve_ground(gp, &options).unwrap();
+        assert_eq!(run.evidence_probability.map(|p| p.to_f64()), Some(0.0));
+    }
+
+    #[test]
+    fn a_summed_out_mass_on_a_projection_is_its_mass_on_its_own_variables() {
+        // Facts 1 and 2; 3 and 4 are indicators, each of `One` weight 2,
+        // in the home but not in the projection the formula is on.
+        use tididi::Literal;
+        use tididi::diagram::{Arithmetic, FreeWeight, LiteralWeights, RationalWeights, Weights};
+        use tididi::vtree::Home;
+        let w = Probabilities {
+            pos: vec![0.5, 0.25, 0.625, 1.0, 1.0],
+            neg: vec![0.5, 0.75, 0.375, 1.0, 1.0],
+            one: vec![1.0, 1.0, 1.0, 2.0, 2.0],
+        };
+        let rational = |x: f64| num_rational::BigRational::from_float(x).unwrap();
+        let weights: Vec<_> = (1..w.pos.len())
+            .map(|v| LiteralWeights {
+                negative: rational(w.neg[v]),
+                positive: rational(w.pos[v]),
+            })
+            .collect();
+        let mass_on = |leaves: u32| {
+            let tree = crate::vtree::home_root(Vtree::balanced(leaves));
+            tree.context().run(|engine| {
+                let backend = TddBackend::new(engine, tree.clone());
+                let store = Weights::new(
+                    RationalWeights::from_literals(&weights[..leaves as usize]),
+                    Arithmetic::ScaledFloat,
+                )
+                .with_free(FreeWeight::One);
+                let home = Home::weighted(Vtree::clone(&tree), store).unwrap();
+                let lit = |v: u32| Literal::pos(VarId(v));
+                let f = engine.clause(&home, [lit(1), lit(2)]).unwrap();
+                let g = engine.clause(&home, [lit(1)]).unwrap();
+                let e = engine.and_marginalizing_where(&f, &g, |_| true).unwrap();
+                assert!(e.has_marginal_level());
+                let mut sizes = QuerySizes::default();
+                evidence_mass(&backend, &e, &w, &mut None, &mut sizes)
+                    .unwrap()
+                    .to_f64()
+            })
+        };
+        let (projected, own) = (mass_on(4), mass_on(2));
+        assert!((own - 0.25).abs() < 1e-12, "{own}");
+        assert!(
+            (projected - own).abs() < 1e-12,
+            "{projected} on the projection"
+        );
+    }
+
+    #[test]
     fn waiting_joins_keep_the_answers_through_stops() {
         // A join that may wait does where its result outgrows its operands
         // (operands of a pair or more, a cap of their pairs), so that the
@@ -1601,7 +1878,7 @@ mod tests {
         let n = 6;
         let (gp, order, expected) = data_points_on_a_mean(n, &[37, 41, 29, 52, 44]);
         let vars: Vec<VarId> = (1..=order.len() as u32).map(VarId).collect();
-        let tree = std::sync::Arc::new(tididi::Vtree::linear_from_order(&vars).unwrap());
+        let tree = crate::vtree::home_root(tididi::Vtree::linear_from_order(&vars).unwrap());
         tree.context().run(|engine| {
             let backend = TddBackend::new(engine, tree.clone());
             let mut compiled = compile(
@@ -1675,7 +1952,7 @@ mod tests {
                 tididi::Vtree::join(&tididi::Vtree::leaf(m), &below).unwrap()
             });
         for (tree, grouped) in [(linear, false), (parted, true)] {
-            let tree = std::sync::Arc::new(tree);
+            let tree = crate::vtree::home_root(tree);
             tree.context().run(|engine| {
                 let backend = TddBackend::new(engine, tree.clone());
                 let mut compiled = compile(

@@ -926,10 +926,11 @@ fn attempt(
         let paid = made.min(t.ahead);
         ahead = backend.ended_before();
         t.ahead = t.ahead - paid + ahead;
-        let charged = made - paid + ahead;
+        let cut = backend.cut_rest();
+        let charged = made - paid + ahead + cut;
         t.spent = t.spent.saturating_add(charged);
         t.last_work = charged;
-        t.lost = backend.lost();
+        t.lost = backend.lost() + cut;
         reached = Some(backend.vtree());
         t.kept = Some(backend.keep());
         evaluated

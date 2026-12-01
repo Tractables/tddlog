@@ -771,6 +771,15 @@ pub(crate) fn one_variable(cubes: &[Vec<Literal>], groups: &[(Vec<VarId>, bool)]
 /// node right after the subtrees under it, and after no other. It numbers
 /// the leaves left to right, and the leaves under a node are the range of
 /// numbers its span gives, by node; and the number of leaves.
+/// False on `vtree`'s home, a scope's projection.
+fn zero_on(engine: &Engine, vtree: &Arc<Vtree>) -> Tdd {
+    engine.zero(
+        &vtree
+            .home()
+            .expect("a scope is a home or a projection of one"),
+    )
+}
+
 fn post_order(vtree: &Vtree) -> (Vec<VtreeIdx>, Vec<(u32, u32)>, u32) {
     let n = vtree.num_nodes();
     let mut order = Vec::with_capacity(n);
@@ -862,7 +871,7 @@ fn build_on(
     let root = vtree.root();
     let (order, spans, leaves) = post_order(vtree);
     let Some(encoded) = encode_cubes(vtree, &spans, leaves, cubes) else {
-        return Ok(Some(engine.zero(vtree)));
+        return Ok(Some(zero_on(engine, vtree)));
     };
     let count = encoded.1.len() - 1;
     let mut setup = init_build_state(vtree, &spans, &order, leaves, encoded, groups);
@@ -879,7 +888,7 @@ fn build_on(
         if vtree.node(t).is_leaf() {
             if !build_leaf_level(t, spans[t.idx()].0, groups, &mut setup, scratch) {
                 b.abandon(engine);
-                return Ok(Some(engine.zero(vtree)));
+                return Ok(Some(zero_on(engine, vtree)));
             }
             continue;
         }
@@ -985,7 +994,7 @@ fn build_on(
             }
             if level.live() == 0 {
                 b.abandon(engine);
-                return Ok(Some(engine.zero(vtree)));
+                return Ok(Some(zero_on(engine, vtree)));
             }
             if let Err(e) = emit_lifted_pairs(engine, &mut b, t, before, &left, &mut level, scratch)
             {
@@ -1059,7 +1068,7 @@ fn build_on(
         }
         if level.classes.is_empty() {
             b.abandon(engine);
-            return Ok(Some(engine.zero(vtree)));
+            return Ok(Some(zero_on(engine, vtree)));
         }
         if let Err(e) = emit_joined_pairs(engine, &mut b, t, &mut level, scratch) {
             b.abandon(engine);

@@ -172,8 +172,8 @@ impl Compiled {
     /// A formula for the literal `a` or `\+a`, on `scope`: the stored formula
     /// when its polarity matches, its negation otherwise,
     /// counted in `negations` under `source`; a literal for a fact. The
-    /// stored formula is embedded from the atom's own scope, which `scope`
-    /// must contain.
+    /// stored formula stays on its own projection, which `scope` must
+    /// contain.
     pub(crate) fn literal_formula(
         &self,
         backend: &TddBackend,
@@ -185,11 +185,10 @@ impl Compiled {
         match &self.formulas[a as usize] {
             Some(f) => {
                 if self.stored_positive(a) == positive {
-                    backend.embed_ref(f, self.scope_of(a), scope)
+                    backend.copy(f)
                 } else {
                     self.taken_literal_formula(
                         backend,
-                        scope,
                         a,
                         backend.copy(f)?,
                         positive,
@@ -206,25 +205,22 @@ impl Compiled {
 
     /// [`literal_formula`](Self::literal_formula) of derived atom `a` from
     /// `f`, its stored formula taken from [`Compiled::formulas`] or a copy
-    /// of it: `f` itself or its negation, embedded onto `scope`.
+    /// of it: `f` itself or its negation.
     pub(crate) fn taken_literal_formula(
         &self,
         backend: &TddBackend,
-        scope: &VtreeScope,
         a: AtomId,
         f: Tdd,
         positive: bool,
         (negations, source): (&mut Negations, NegationSource),
     ) -> Result<Tdd, CompileError> {
-        // Negate on the atom's own scope, which is the smaller one, and
-        // embed the result: a function that does not depend on the free
-        // variables has a complement that does not either.
-        let f = if self.stored_positive(a) == positive {
-            f
+        // A function that does not depend on the free variables has a
+        // complement that does not either.
+        if self.stored_positive(a) == positive {
+            Ok(f)
         } else {
-            negations.negate(backend, source, f)?
-        };
-        backend.embed(f, self.scope_of(a), scope)
+            negations.negate(backend, source, f)
+        }
     }
 }
 
@@ -480,8 +476,7 @@ impl Dying {
 /// Each component gets a vtree projected to its ancestor cone
 /// ([`cone::Cones`]), held by its variables ([`ScopeTable`]) so that
 /// components with the same cone — the values of one Bayesian-network
-/// variable, say — share one vtree allocation and the embeds between them
-/// are free. A component's cone and vtree are worked out when it starts,
+/// variable, say — share one vtree allocation. A component's cone and vtree are worked out when it starts,
 /// narrowed to what its formulas depend on once it is finished where that
 /// pays ([`Compilation::narrow`]), and go when its formulas are all
 /// dropped: worked out for every component at the start, the cones of a
@@ -491,7 +486,7 @@ impl Dying {
 struct Projected {
     /// At this many facts and above a component keeps the global vtree.
     /// Cones grow along dependencies, so the components that keep it are
-    /// closed upwards and no formula is ever embedded downwards into a cone.
+    /// closed upwards.
     keep_global: usize,
     cones: cone::Cones,
     /// The components whose scopes are built: those before it.
@@ -668,8 +663,8 @@ pub(crate) struct Compilation {
     encoded: Encoded,
     projection: Projection,
     /// The scope each component's formulas are built on. Under
-    /// [`Projection::Off`] every component shares the one global scope, and
-    /// every embed below is a no-op. Under projection a component's entry
+    /// [`Projection::Off`] every component shares the one global scope.
+    /// Under projection a component's entry
     /// is the global scope until it starts and again once its formulas are
     /// dropped ([`Projected`]).
     scopes: Vec<VtreeScope>,
@@ -1193,7 +1188,7 @@ impl Compilation {
                 && let Some(f) = &self.fixpoint.formulas[a as usize]
             {
                 let scope = &self.scopes[self.comp_of[a as usize] as usize];
-                let w = weights.restrict(scope.vars());
+                let w = weights;
                 // The complement's formula, negated once for the atom and the
                 // templates it answers, where one of them needs it. The
                 // counts are of the atom and its negation, in that order.
@@ -1220,10 +1215,10 @@ impl Compilation {
                     })?;
                     Ok(if positive { (m, c) } else { (c, m) })
                 };
-                let counts = both(&w, &mut self.for_queries.recounts)?;
+                let counts = both(w, &mut self.for_queries.recounts)?;
                 self.for_queries.counted.insert(a, counts);
                 for &x in self.dying.answers.get(&a).map_or(&[][..], Vec::as_slice) {
-                    let w = self.for_queries.templates[&x].weights(&w, &self.var_of, scope);
+                    let w = self.for_queries.templates[&x].weights(w, &self.var_of, scope);
                     let counts = both(&w, &mut self.for_queries.recounts)?;
                     self.for_queries.counted.insert(x, counts);
                 }
@@ -1241,8 +1236,8 @@ impl Compilation {
         Ok(())
     }
 
-    /// Move the formulas of component `i`, just finished, onto the scope of
-    /// the variables they depend on, where that holds half of their own or
+    /// Narrow the scope of component `i`, just finished, to the variables
+    /// its formulas depend on, where that holds half of their own or
     /// fewer and their own holds [`NARROW_FROM`] or more. A cone is read
     /// off the grounding and holds every fact the rules below mention; a
     /// formula can depend on far fewer (a gate the evidence fixed, a term
@@ -1266,7 +1261,7 @@ impl Compilation {
             if let Some(f) = &formulas[a as usize] {
                 held = true;
                 for v in backend.engine.support(f)? {
-                    vars.push(scope.vars().map_or(v, |vars| vars[v.0 as usize - 1]));
+                    vars.push(v);
                 }
             }
         }
@@ -1283,31 +1278,23 @@ impl Compilation {
         if 2 * vars.len() > scope.len() || vars.len() >= p.keep_global {
             return Ok(());
         }
-        let mut into = p.live(&vars);
-        let built = into.is_none();
-        let mut moved = Vec::new();
-        {
+        let live = p.live(&vars);
+        let built = live.is_none();
+        let into = backend.restrict(scope, &vars, live.as_ref())?;
+        if cfg!(debug_assertions) {
             let cache = self.fixpoint.lambda_cache.borrow();
             for &a in scc {
-                for (cached, f) in [(false, &formulas[a as usize]), (true, &cache[a as usize])] {
-                    if let Some(f) = f {
-                        let (g, on) = backend.restrict(f, scope, &vars, into.as_ref())?;
-                        into = Some(on);
-                        moved.push((a as usize, cached, g));
-                    }
+                for f in [&formulas[a as usize], &cache[a as usize]]
+                    .into_iter()
+                    .flatten()
+                {
+                    assert!(
+                        f.vtree()
+                            .leaf_bottomup()
+                            .all(|(_, v)| vars.binary_search(&v).is_ok()),
+                        "a narrowed formula has no leaf of a dropped variable"
+                    );
                 }
-            }
-        }
-        let into = into.expect("a component holding a formula moved it");
-        let fixpoint = &mut self.fixpoint;
-        for (a, cached, g) in moved {
-            if cached {
-                fixpoint.lambda_cache.get_mut()[a] = Some(Arc::new(g));
-            } else {
-                let size = backend.size(&g);
-                fixpoint.live = fixpoint.live - fixpoint.sizes[a] + size;
-                fixpoint.sizes[a] = size;
-                fixpoint.formulas[a] = Some(Arc::new(g));
             }
         }
         p.narrowed(i, &vars, &into, built);
@@ -1327,7 +1314,7 @@ impl Compilation {
         self.stats.final_max_pairs = formulas
             .iter()
             .flatten()
-            .map(|f| backend.size(f))
+            .map(|f| backend.search_size(f))
             .max()
             .unwrap_or(0);
         self.stats.queries_counted = self.for_queries.counted.len();
@@ -1394,7 +1381,7 @@ impl Compilation {
                 match limit() {
                     Some(w) if pairs > w => {
                         backend.minimize(&mut f, Reduce::Settled)?;
-                        let pairs = backend.size(&f);
+                        let pairs = backend.search_size(&f);
                         if pairs > w {
                             refused.replace(Some(f));
                             return Err(CompileError::Oversize { atom: a, pairs });
@@ -1408,7 +1395,7 @@ impl Compilation {
             if limit().is_none() {
                 return Ok(f);
             }
-            let pairs = backend.size(&f);
+            let pairs = backend.search_size(&f);
             watched_sized(f, pairs, a).map(|(f, _)| f)
         };
         let version = &self.fixpoint.version;
@@ -1705,7 +1692,7 @@ impl Compilation {
         if deps::has_internal_negation(gp, by_head, scc) {
             stats.cyclic_components += 1;
             let mut lambda_lookup = |b: AtomId| -> Result<Tdd, CompileError> {
-                backend.embed_read(derived(GLit::Pos(b), 0, formulas)?, scope_of(b), scope)
+                derived(GLit::Pos(b), 0, formulas)?.owned(backend)
             };
             let wf_negate = |f: Tdd| negate(NegationSource::WellFounded, f.into());
             let (result, updates) = aft::compile_component(
@@ -1723,7 +1710,7 @@ impl Compilation {
             }
             for (&a, mut lambda) in scc.iter().zip(result) {
                 backend.minimize(&mut lambda, Reduce::Settled)?;
-                let pairs = backend.size(&lambda);
+                let pairs = backend.search_size(&lambda);
                 stats.max_pairs = stats.max_pairs.max(pairs);
                 if let Some(t) = trace.as_mut() {
                     t.update(a, Some(pairs), 0);
@@ -1737,7 +1724,7 @@ impl Compilation {
                         f
                     }
                 };
-                let size = backend.size(&f);
+                let size = backend.search_size(&f);
                 store(a, f, size, formulas);
                 version.borrow_mut()[a as usize] += 1;
             }
@@ -1775,7 +1762,7 @@ impl Compilation {
                 }
             };
             stats.atom_updates += 1;
-            let pairs = backend.size(&f);
+            let pairs = backend.search_size(&f);
             stats.max_pairs = stats.max_pairs.max(pairs);
             if let Some(t) = trace.as_mut() {
                 t.update(a, Some(pairs), 0);
@@ -1792,7 +1779,7 @@ impl Compilation {
             }
             for &a in scc {
                 let f = bottom();
-                let size = backend.size(&f);
+                let size = backend.search_size(&f);
                 store(a, f, size, formulas);
             }
         }
@@ -1840,8 +1827,8 @@ impl Compilation {
             // does not it is the minimization `Engine::equivalent` would
             // have done on its own clone.
             backend.minimize(&mut f, Reduce::Settled).map_err(unfold)?;
-            let pairs = backend.size(&f);
-            let sized = pairs == backend.size(old);
+            let pairs = backend.search_size(&f);
+            let sized = pairs == backend.search_size(old);
             let same = sized && backend.equivalent(&f, old).map_err(unfold)?;
             // The count is of the diagram comparisons the size test let
             // through.
@@ -1916,7 +1903,7 @@ impl Compilation {
         };
         let found = backend.restructure(&mut members, restarts);
         drop(members);
-        let refused = refused.map(|f| backend.size(&f));
+        let refused = refused.map(|f| backend.search_size(&f));
         // A search that fails part way has still moved every formula onto
         // the vtree the backend now holds.
         let global = backend.global();
@@ -1924,7 +1911,7 @@ impl Compilation {
             *scope = global.clone();
         }
         for (a, f) in self.fixpoint.formulas.iter().enumerate() {
-            self.fixpoint.sizes[a] = f.as_ref().map_or(0, |f| backend.size(f));
+            self.fixpoint.sizes[a] = f.as_ref().map_or(0, |f| backend.search_size(f));
         }
         self.fixpoint.live = self.fixpoint.sizes.iter().sum();
         let found = found?;
@@ -1947,8 +1934,9 @@ impl Compilation {
     /// is a link of a reader of `k`'s table: bn_barley's aks_m2 has four
     /// readers. The first such atom for `k` is built from `k`'s formula and
     /// its negation ([`TddBackend::select_at_root`]) where `v` is a child
-    /// of its scope's root; the others are that one with `v` renamed,
-    /// wherever their scope has its shape. Built from its rules, a link
+    /// of the root of the projection of `v` and `k`'s variables; the
+    /// others are that one with `v` renamed, wherever the home holds its
+    /// shape. Built from its rules, a link
     /// costs most of its work in the conjunction of its two negated halves.
     /// Selected, it is the atom's own formula in both formulations; renamed,
     /// it is in the polarity of the formula renamed, whose atom it gives
@@ -1970,7 +1958,7 @@ impl Compilation {
         let Some((v, k)) = equivalence(gp, comp_rules) else {
             return Ok(None);
         };
-        let outside = var_of[v as usize].is_some_and(|x| scope_of(k).local_of(x).is_none());
+        let outside = var_of[v as usize].is_some_and(|x| !scope_of(k).holds(x));
         if outside {
             match equivalents
                 .get(&k)
@@ -1981,7 +1969,9 @@ impl Compilation {
                         var_of[v0 as usize].expect("a fact has a variable"),
                         var_of[v as usize].expect("a fact has a variable"),
                     );
-                    if let Some(reused) = backend.embed_renamed(f0, scope_of(a0), scope, renamed)? {
+                    if let Some(reused) =
+                        backend.transport_renamed(f0, scope_of(a0), scope, renamed)?
+                    {
                         return Ok(Some((reused, Some(a0))));
                     }
                 }
@@ -2000,19 +1990,8 @@ impl Compilation {
             derived(GLit::Pos(k), 0, formulas)?,
             derived(GLit::Neg(k), 0, formulas)?,
         );
-        let own = scope_of(k);
-        let placed = |f: Read| match own.same(scope) {
-            true => Ok(f),
-            false => backend.embed_read(f, own, scope).map(Read::from),
-        };
-        let (x, y) = (placed(x)?, placed(y)?);
         Ok(backend
-            .select_at_root(
-                scope,
-                var_of[v as usize].expect("a fact has a variable"),
-                &x,
-                &y,
-            )?
+            .select_at_root(var_of[v as usize].expect("a fact has a variable"), &x, &y)?
             .map(|f| (f, None)))
     }
 }

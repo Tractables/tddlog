@@ -112,9 +112,12 @@ fn the_well_founded_fixpoint_and_the_links_count_as_their_own() {
         let gp = common::ground_as_written(dice_murder, Rows::Classes, true);
         let run =
             tddlog::solve_ground(gp, &common::options(strategy, tddlog::Projection::Off)).unwrap();
-        let links = run.stats.negations.of(NegationSource::LinkTerm).calls;
+        // Its links are selected at the root of their projections
+        // (`select_at_root`), which negates nothing; one built from its
+        // rules would count its negations as link terms.
+        let terms = run.stats.negations.of(NegationSource::Term).calls;
         let evidence = run.query_sizes.negations.of(NegationSource::Evidence).calls;
-        assert!(links > 0, "{formulation}: {:?}", calls(&run));
+        assert_eq!(terms, 0, "{formulation}: {:?}", calls(&run));
         assert_eq!(
             evidence > 0,
             formulation == Formulation::Dual,

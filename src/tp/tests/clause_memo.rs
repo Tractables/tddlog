@@ -1,5 +1,5 @@
 //! The memo of clause loops over facts alone (`ClauseMemo` in `src/tp`): a
-//! loop over the same bodies in local variables on a scope of the same
+//! loop over the same bodies in the slots of a scope of the same
 //! shape is a copy of the first. These tests check that the copies are made
 //! and that the answers are those of the program, computed here by
 //! enumerating each block's worlds.
@@ -304,7 +304,7 @@ fn on_vtree(
     gp: &crate::ground::GroundProgram,
     text: &str,
 ) -> (crate::tp::ClauseMemoStats, Vec<crate::QueryResult>) {
-    let vtree = std::sync::Arc::new(tididi::Vtree::from_text(text).unwrap());
+    let vtree = crate::vtree::home_root(tididi::Vtree::from_text(text).unwrap());
     let order = crate::vtree::facts_in_order(gp);
     vtree.context().run(|engine| {
         let backend = crate::tp::TddBackend::new(engine, vtree.clone());

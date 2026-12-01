@@ -412,12 +412,12 @@ impl<V: Value> ConjunctionWalk<'_, V> {
 /// through `shape` ([`Shape::of`] `e`); `f` is counted on its own vtree, a projection of
 /// `e`'s: `leaf_in_e` maps each of its variables to that variable's leaf
 /// in `e`'s vtree. Every internal node of `f`'s vtree then has an image in
-/// `e`'s, the lowest common ancestor of its leaves' images, and `f`
-/// embedded onto `e`'s vtree would hold, at every level between an image
-/// and its parent's, a node with one pair passing its node through on the
-/// side the image lies and true on the other side, and true nodes
-/// everywhere else. The count reads the two diagrams as they are, with
-/// that embedding read off the images instead of built.
+/// `e`'s, the lowest common ancestor of its leaves' images, and `f` on
+/// `e`'s vtree would hold, at every level between an image and its
+/// parent's, a node with one pair passing its node through on the side the
+/// image lies and true on the other side, and true nodes everywhere else.
+/// The count reads the two diagrams as they are, with those levels read
+/// off the images instead of built.
 ///
 /// The count starts at the image of the level of `f`'s cone, below which
 /// `f` is not one pair with a true side. It is the sum, over `e`'s nodes
@@ -466,6 +466,9 @@ pub(crate) fn conjunction_count<V: Value>(
         return Ok((Scaled::new(V::ZERO, 0), true));
     }
     let (ev, fv) = (e.vtree(), f.vtree());
+    if fv.num_nodes() == 0 {
+        return Ok((counted.total(e), counted.exact(e)));
+    }
     // The image in `e`'s vtree of each node of `f`'s, `None` over
     // variables `e` does not hold.
     let mut image: Vec<Option<VtreeIdx>> = vec![None; fv.num_nodes()];

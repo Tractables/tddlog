@@ -26,7 +26,6 @@ mod compile;
 mod cone;
 mod factoring;
 mod none_of;
-mod projector;
 mod rows;
 mod scope;
 mod settle;
@@ -46,7 +45,7 @@ mod primal_update_tests;
 mod projection_tests;
 
 pub(crate) use backend::TddBackend;
-pub(crate) use backend::{Formula, KeptProjector, Reduce};
+pub(crate) use backend::{Formula, Reduce};
 #[cfg(test)]
 pub(crate) use compile::compile;
 pub(crate) use compile::{Compilation, DYNAMIC_FIRST_PAIRS, Horizon};
@@ -92,13 +91,14 @@ pub enum CompileError {
     },
     /// A literal names a variable outside the scope its formula is built on.
     /// A compiler bug: a component's cone contains the cone of everything it
-    /// depends on, so every embed the fixpoint asks for is upward.
+    /// depends on.
     NotInScope(VarId),
     /// A cone projected to no variable at all. There is no empty vtree, and
     /// `cone` seeds an empty cone so this cannot arise from a program.
     EmptyScope,
-    /// Copying a formula onto a larger vtree failed.
-    Embed(tididi::restructure::EmbedError),
+    /// Moving a formula within the home failed for a reason other than its
+    /// shape.
+    Transport(tididi::restructure::TransportError),
 }
 
 impl fmt::Display for CompileError {
@@ -124,9 +124,7 @@ impl fmt::Display for CompileError {
                 v.0
             ),
             CompileError::EmptyScope => write!(f, "a projected scope holds no variable"),
-            CompileError::Embed(e) => {
-                write!(f, "embedding a formula on a larger vtree failed: {e}")
-            }
+            CompileError::Transport(e) => write!(f, "moving a formula failed: {e}"),
         }
     }
 }
@@ -139,11 +137,11 @@ impl From<OperationError> for CompileError {
     }
 }
 
-impl From<tididi::restructure::EmbedError> for CompileError {
-    fn from(e: tididi::restructure::EmbedError) -> Self {
+impl From<tididi::restructure::TransportError> for CompileError {
+    fn from(e: tididi::restructure::TransportError) -> Self {
         match e {
-            tididi::restructure::EmbedError::Operation(e) => CompileError::Tdd(e),
-            other => CompileError::Embed(other),
+            tididi::restructure::TransportError::Operation(e) => CompileError::Tdd(e),
+            other => CompileError::Transport(other),
         }
     }
 }
@@ -154,9 +152,8 @@ impl From<tididi::restructure::EmbedError> for CompileError {
 /// the function depends on the variables below it, so a formula over a few
 /// facts in a program of thousands is nearly all padding (cora500's largest
 /// formula reads 13 of its 2216 facts). Projecting each component's vtree to its
-/// ancestor cone removes the rest. Where cones are large the embeds cost more
-/// than the levels they save, which is what `max_share` is for; the
-/// measurements are in `docs/design.md`, "Compilation".
+/// ancestor cone removes the rest from the scopes the compile plans on; the
+/// diagrams sit on the projections of the variables they use either way.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Projection {
     /// One vtree over every fact, for every formula in the program.
@@ -164,8 +161,7 @@ pub enum Projection {
     /// Each component on a vtree projected to its ancestor cone, unless the
     /// cone holds `max_share` or more of the facts, where the component keeps
     /// the global vtree. Cones grow along dependencies, so the components
-    /// kept global are closed upwards and no formula is ever embedded from
-    /// the global vtree into a smaller one.
+    /// kept global are closed upwards.
     Cones { max_share: f64 },
 }
 

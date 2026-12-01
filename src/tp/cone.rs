@@ -172,8 +172,8 @@ impl Cones {
         }
         // A component whose rules mention no fact at all has a constant
         // formula. Its scope would then be empty, which is not a vtree, and
-        // giving it a larger one would break the property the embeds rely on:
-        // a cone contains the cone of everything it depends on. Seeding it
+        // giving it a larger one would break the property the scopes rely
+        // on: a cone contains the cone of everything it depends on. Seeding it
         // with the first variable keeps that property, because every consumer
         // unions this cone in. A program with no probabilistic fact at all
         // has no variable to seed with; every cone is then empty and the

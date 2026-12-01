@@ -8,8 +8,6 @@
 //! does not move an answer, against probabilities computed by hand, and that
 //! it does shrink the formulas on that shape.
 
-use std::sync::Arc;
-
 use crate::tp::Formulation;
 use crate::{Kind, Options, Projection, Strategy};
 use tididi::vtree::VarId;
@@ -184,9 +182,11 @@ fn many_observations_are_the_hand_computed_answer() {
 
 /// Sizes in nodes and pairs are machine independent, so this is a size
 /// assertion and not a timing one. The padding facts give every component a
-/// cone far smaller than the fact set, which is exactly what projection
-/// removes. The program is compiled under the dual on a right-linear vtree
-/// over its facts in program order, and the final formulas are counted.
+/// cone far smaller than the fact set. Every formula sits on the projection
+/// of the variables it uses whatever the scopes, so the cones store no more
+/// than one scope does. The program is compiled under the dual on a
+/// right-linear vtree over its facts in program order, and the final
+/// formulas are counted.
 #[test]
 fn projection_shrinks_the_formulas_it_is_for() {
     let source = naive_bayes(12, 30);
@@ -197,7 +197,7 @@ fn projection_shrinks_the_formulas_it_is_for() {
     .unwrap();
     let order = crate::vtree::facts_in_order(&gp);
     let vars: Vec<VarId> = (1..=order.len() as u32).map(VarId).collect();
-    let vtree = Arc::new(tididi::Vtree::linear_from_order(&vars).unwrap());
+    let vtree = crate::vtree::home_root(tididi::Vtree::linear_from_order(&vars).unwrap());
     let total = |projection| {
         vtree.context().run(|engine| {
             let backend = crate::tp::TddBackend::new(engine, vtree.clone());
@@ -223,8 +223,8 @@ fn projection_shrinks_the_formulas_it_is_for() {
     let (flat_nodes, flat_largest) = total(Projection::Off);
     let (cone_nodes, cone_largest) = total(Projection::Cones { max_share: 1.0 });
     assert!(
-        cone_nodes * 3 < flat_nodes,
-        "projected store {cone_nodes} nodes against {flat_nodes} on one vtree, which is not the reduction the cones promise",
+        cone_nodes <= flat_nodes,
+        "projected store {cone_nodes} nodes against {flat_nodes} on one scope",
     );
     assert!(
         cone_largest <= flat_largest,

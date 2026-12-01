@@ -4,7 +4,7 @@
 use std::cell::Cell;
 
 use tididi::diagram::{EvalAlgebra, LeafLabel};
-use tididi::vtree::VarId;
+use tididi::vtree::{FreeVars, VarId};
 
 use crate::ground::{AtomKind, GroundProgram};
 
@@ -48,34 +48,6 @@ impl Probabilities {
                 one[v.0 as usize] = 2.0;
             }
         }
-        Probabilities { pos, neg, one }
-    }
-
-    /// This table on a projected scope: local variable `i + 1` takes the
-    /// weights of the program's variable `vars[i]`. `None` is the whole
-    /// program, on which it is this table.
-    ///
-    /// A fact a formula does not mention contributes `p + (1 - p) = 1` to
-    /// its weighted model count, so dropping it from the vtree leaves the
-    /// count unchanged: the count of a formula over its cone is the count
-    /// over the whole fact set. An indicator would contribute two, and none
-    /// is dropped from a count: the query phase counts every formula
-    /// together with the links of all of them, which mention them all.
-    #[must_use]
-    pub(crate) fn restrict(&self, vars: Option<&[VarId]>) -> Probabilities {
-        let Some(vars) = vars else {
-            return self.clone();
-        };
-        // Index 0 is unused, as in `from_program`.
-        let pos = std::iter::once(0.5)
-            .chain(vars.iter().map(|v| self.pos[v.0 as usize]))
-            .collect();
-        let neg = std::iter::once(0.5)
-            .chain(vars.iter().map(|v| self.neg[v.0 as usize]))
-            .collect();
-        let one = std::iter::once(1.0)
-            .chain(vars.iter().map(|v| self.one[v.0 as usize]))
-            .collect();
         Probabilities { pos, neg, one }
     }
 }
@@ -154,6 +126,17 @@ impl<V: Value> EvalAlgebra for Weighing<'_, V> {
             acc += *a * *b;
         }
         self.settle(acc)
+    }
+    /// A variable a projected scope lacks is a fact or an atom whose `One`
+    /// weight is 1: no formula is counted without the links that mention
+    /// every indicator.
+    fn free(&self, free: &FreeVars<'_>) -> Option<V> {
+        debug_assert_eq!(
+            free.vars().find(|v| self.weights.one[v.0 as usize] != 1.0),
+            None,
+            "a variable a counted diagram lacks weighs other than 1"
+        );
+        None
     }
 }
 

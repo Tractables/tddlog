@@ -300,7 +300,7 @@ fn indicator_weights_above_the_largest_float() {
     // 2^1099: the ratio is 1/2. A program cannot reach this: its evidence
     // ties every indicator to the facts, which leaves none free.
     let n = 1100u32;
-    let vtree = std::sync::Arc::new(tididi::Vtree::balanced(n));
+    let vtree = tididi::vtree::Home::new(tididi::Vtree::balanced(n));
     let f = tididi::Tdd::clause(&vtree, (1..=n as i32).collect::<Vec<_>>()).unwrap();
     let size = n as usize + 1;
     let w = Probabilities {

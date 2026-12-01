@@ -5,18 +5,15 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
-use tididi::diagram::{
-    ChildPair, EncodedChildRef, NEG_LEAF_IDX, NodeIdx, ONE_LEAF_IDX, POS_LEAF_IDX, TddNodeId,
-};
+use tididi::diagram::{ChildPair, EncodedChildRef, NEG_LEAF_IDX, NodeIdx, POS_LEAF_IDX, TddNodeId};
 use tididi::limits::StopAt;
 use tididi::reduce::ReductionPlan;
-use tididi::restructure::EmbedError;
+use tididi::restructure::TransportError;
 use tididi::restructure::search::{PoolRestarts, PoolSearchConfig, PoolSearchStats};
-use tididi::vtree::{VarId, VtreeIdx};
+use tididi::vtree::{Home, VarId, VtreeIdx};
 use tididi::{Engine, Literal, OperationError, Tdd, Vtree};
 
 use super::CompileError;
-use super::projector::Projector;
 use super::scope::VtreeScope;
 
 /// A formula and the scope it lives on.
@@ -156,18 +153,14 @@ pub(crate) enum Reduce {
 
 /// tididi TDDs, run through an execution context's engine.
 ///
-/// `vtree` is the global vtree, the one the strategy built until
+/// `home` is over the global vtree, the one the strategy built until
 /// `TddBackend::restructure` replaces it; a projected scope is a projection
-/// of it and shares its execution context, so one engine serves every scope
-/// (tididi `Context`: bind several vtrees to one context when their
-/// operations should reuse the same scratch).
+/// of it (`Vtree::projection`), with the program's variable ids, and shares
+/// its execution context, so one engine serves every scope.
 pub(crate) struct TddBackend<'a> {
     pub(crate) engine: &'a Engine,
-    vtree: RefCell<Arc<Vtree>>,
+    home: RefCell<Home>,
     prune: Cell<FullSchedule>,
-    /// Reused global-to-local renaming for scope projection. Only the
-    /// selected entries are filled and cleared between projections.
-    projector: RefCell<Projector>,
     /// The arenas of [`TddBackend::none_of`]'s builds, kept between them.
     none_of: RefCell<super::none_of::Scratch>,
     /// The work clock where the phase under way last kept a step
@@ -183,6 +176,9 @@ pub(crate) struct TddBackend<'a> {
     /// ended before.
     ends_before: Cell<bool>,
     ended_before: Cell<u64>,
+    /// What the step cut short at the turn's end would have spent up to
+    /// the run's stop ([`TddBackend::cut_short`]).
+    cut_rest: Cell<u64>,
 }
 
 /// When a minimization between operations runs tididi's full plan, and
@@ -247,15 +243,6 @@ const STRIDE_CAP: u32 = 16;
 /// must free to count as worth its walk, as a right shift: 1/32.
 const PRUNE_KEPT: u32 = 5;
 
-/// A backend's vtree with its projector, which a backend after it over the
-/// same vtree takes over ([`TddBackend::resume`]): `auto` makes a backend
-/// per attempt of a trial, which would otherwise project the trial's vtree
-/// again.
-pub(crate) struct KeptProjector {
-    vtree: Arc<Vtree>,
-    projector: Projector,
-}
-
 /// The run's stop and the end of its turn moved later
 /// ([`TddBackend::stop_later`]), until dropped.
 pub(crate) struct Later<'b> {
@@ -276,113 +263,65 @@ impl<'a> TddBackend<'a> {
         Self::resume(engine, vtree, None)
     }
 
-    /// A backend over `vtree`, with the projector of `kept` where that is
-    /// over the same vtree.
-    pub(crate) fn resume(
-        engine: &'a Engine,
-        vtree: Arc<Vtree>,
-        kept: Option<KeptProjector>,
-    ) -> Self {
-        let projector = match kept {
-            Some(kept) if Arc::ptr_eq(&kept.vtree, &vtree) => kept.projector,
-            _ => Projector::new(&vtree),
+    /// A backend over `vtree`, with `kept` as its home where that is over
+    /// the same vtree: `auto` makes a backend per attempt of a trial, which
+    /// would otherwise index the trial's vtree again.
+    pub(crate) fn resume(engine: &'a Engine, vtree: Arc<Vtree>, kept: Option<Home>) -> Self {
+        let home = match kept {
+            Some(kept) if Arc::ptr_eq(&kept, &vtree) => kept,
+            _ => Home::new(vtree),
         };
         TddBackend {
             engine,
-            vtree: RefCell::new(vtree),
+            home: RefCell::new(home),
             prune: Cell::new(FullSchedule::default()),
-            projector: RefCell::new(projector),
             none_of: RefCell::default(),
             kept_at: Cell::new(engine.limits().work_units()),
             turn_end: Cell::new(None),
             began_at: engine.limits().work_units(),
             ends_before: Cell::new(false),
             ended_before: Cell::new(0),
+            cut_rest: Cell::new(0),
         }
     }
 
-    /// The vtree the backend ends on, with its projector, for the next
-    /// backend over it.
-    pub(crate) fn keep(self) -> KeptProjector {
-        KeptProjector {
-            vtree: self.vtree.into_inner(),
-            projector: self.projector.into_inner(),
-        }
+    /// The home the backend ends on, for the next backend over it.
+    pub(crate) fn keep(self) -> Home {
+        self.home.into_inner()
     }
 
     /// The global vtree.
     #[must_use]
     pub(crate) fn vtree(&self) -> Arc<Vtree> {
-        Arc::clone(&self.vtree.borrow())
+        Arc::clone(&self.home.borrow())
     }
 }
 
 impl TddBackend<'_> {
     /// The lowest node of the program's vtree holding every variable of
-    /// `scope`: the lowest common ancestor of its first and last leaves in
-    /// pre-order, from the projector's table, rather than `Vtree::lca`
-    /// folded over the leaves, which walks parent links per leaf.
+    /// `scope`.
     pub(crate) fn lowest_over(&self, scope: &VtreeScope) -> VtreeIdx {
-        let vtree = self.vtree.borrow();
-        match scope.vars() {
-            None => vtree.root(),
-            Some(vars) => self.projector.borrow().lowest_over(vars),
-        }
+        let vtree = scope.vtree();
+        vtree.home_node(vtree.root())
     }
 
     /// The lowest node of the program's vtree holding every one of `vars`,
     /// which is not empty.
     pub(crate) fn lowest_over_vars(&self, vars: &[VarId]) -> VtreeIdx {
-        self.projector.borrow().lowest_over(vars)
+        let home = self.home.borrow();
+        let (lo, hi) = vars
+            .iter()
+            .map(|&v| home.rank(v).expect("a scope's variables are the program's"))
+            .fold((u32::MAX, 0), |(lo, hi), r| (lo.min(r), hi.max(r)));
+        assert!(lo <= hi, "a scope holds a variable");
+        home.node_over(lo, hi)
     }
 
-    fn renamed(scope: &VtreeScope, lit: Literal) -> Result<Literal, CompileError> {
-        match scope.local_of(lit.var) {
-            Some(v) => Ok(Literal::new(v, lit.sign)),
-            None => Err(CompileError::NotInScope(lit.var)),
+    fn held(scope: &VtreeScope, lit: Literal) -> Result<Literal, CompileError> {
+        match scope.holds(lit.var) {
+            true => Ok(lit),
+            false => Err(CompileError::NotInScope(lit.var)),
         }
-    }
-
-    /// The variable of `into` that each local leaf of `from` goes to.
-    ///
-    /// Both scopes' variables are ascending, so each is looked up after the
-    /// last one found, by a search that doubles its step from there: a
-    /// search of all of `into`'s variables for each cost a scope a binary
-    /// search per variable however close together they were.
-    pub(crate) fn scope_map(
-        from: &VtreeScope,
-        into: &VtreeScope,
-    ) -> Result<Vec<VarId>, CompileError> {
-        // Local leaf i + 1 of `from` carries program variable from.vars[i].
-        let Some(vars) = from.vars() else {
-            // The global scope and its weighted copy.
-            return match into.vars() {
-                None => Ok((1..=from.len() as u32).map(VarId).collect()),
-                Some(_) => Err(CompileError::NotInScope(VarId(0))),
-            };
-        };
-        let Some(held) = into.vars() else {
-            return Ok(vars.to_vec());
-        };
-        let mut map = Vec::with_capacity(vars.len());
-        // `held[..at]` is below the next variable.
-        let mut at = 0;
-        for &v in vars {
-            let (mut lo, mut step) = (at, 1);
-            while lo + step <= held.len() && held[lo + step - 1] < v {
-                lo += step;
-                step *= 2;
-            }
-            let hi = (lo + step).min(held.len());
-            match held[lo..hi].binary_search(&v) {
-                Ok(i) => {
-                    map.push(VarId((lo + i) as u32 + 1));
-                    at = lo + i + 1;
-                }
-                Err(_) => return Err(CompileError::NotInScope(v)),
-            }
-        }
-        Ok(map)
     }
 
     /// A copy of `f`, for an operation to consume while the original is
@@ -392,165 +331,53 @@ impl TddBackend<'_> {
         Ok(self.engine.try_clone(f)?)
     }
 
-    /// Embed a stored formula without first copying its source tree. The
-    /// embedding itself copies levels into the destination tree; only an
-    /// unchanged scope needs a copy to produce an owned operand.
-    pub(crate) fn embed_ref(
-        &self,
-        f: &Tdd,
-        from: &VtreeScope,
-        into: &VtreeScope,
-    ) -> Result<Tdd, CompileError> {
-        if from.same(into) {
-            return self.copy(f);
-        }
-        let map = Self::scope_map(from, into)?;
-        let (embedded, _) = self
-            .engine
-            .embed(f, into.vtree(), |v| map[v.0 as usize - 1])?;
-        Ok(embedded)
+    /// `f`, checked in debug builds to be on the backend's home, as every
+    /// diagram the backend builds is; one with weights is on the summing
+    /// walk's copy of it.
+    fn homed(&self, f: Tdd) -> Tdd {
+        debug_assert!(
+            f.weights().is_some()
+                || f.vtree()
+                    .home()
+                    .is_some_and(|h| Arc::ptr_eq(&h, &self.home.borrow())),
+            "a diagram the backend returns is on its home"
+        );
+        f
     }
 
-    /// `f` copied onto `into` with each variable of its vtree read as its
-    /// image under `map`; `None` where `into` does not hold its shape under
-    /// that renaming, or up to mirrors where `mirrored` says so.
-    fn embed_mapped(
-        &self,
-        f: &Tdd,
-        into: &VtreeScope,
-        map: impl Fn(VarId) -> VarId,
-        mirrored: bool,
-    ) -> Result<Option<Tdd>, CompileError> {
-        let embedded = if mirrored {
-            self.engine.embed_mirrored(f, into.vtree(), map)
-        } else {
-            self.engine.embed(f, into.vtree(), map)
-        };
-        match embedded {
-            Ok((embedded, _)) => Ok(Some(embedded)),
-            Err(EmbedError::NotIsomorphic { .. } | EmbedError::Vtree(_)) => Ok(None),
-            Err(e) => Err(e.into()),
-        }
-    }
-
-    /// Embed a formula by moving its levels into the destination tree, and
-    /// hand it back unchanged with the error when that is refused, boxed: a
-    /// `Tdd` is 200 bytes and the error 48. The result may keep a few
-    /// unread leaf wrappers until it is minimized.
-    ///
-    /// `map`, where the caller has it, is [`scope_map`](Self::scope_map)'s:
-    /// the variable of `into` each local leaf of `from` goes to. The
-    /// evidence walk has it from the merge that made `into`'s variables.
-    pub(crate) fn embed_moving(
-        &self,
-        f: Tdd,
-        from: &VtreeScope,
-        into: &VtreeScope,
-        map: Option<&[VarId]>,
-    ) -> Result<Tdd, Box<(CompileError, Tdd)>> {
-        if from.same(into) {
-            return Ok(f);
-        }
-        let found;
-        let map = match map {
-            Some(map) => {
-                debug_assert_eq!(
-                    Self::scope_map(from, into).ok().as_deref(),
-                    Some(map),
-                    "the given renaming is the scopes'"
-                );
-                map
-            }
-            None => match Self::scope_map(from, into) {
-                Ok(map) => {
-                    found = map;
-                    &found
-                }
-                Err(e) => return Err(Box::new((e, f))),
-            },
-        };
-        match self
-            .engine
-            .embed_moving(f, into.vtree(), |v| map[v.0 as usize - 1])
-        {
-            Ok((embedded, _)) => Ok(embedded),
-            Err(refused) => Err(Box::new((refused.error.into(), refused.tdd))),
-        }
-    }
-
-    /// The conjunction of `fa` and `fb` on `scope`, each moved there as
-    /// [`TddBackend::embed_moving`] moves it, with `first` and `second` its
-    /// `map` where the caller has it, in one operation, `Engine::and_onto`:
-    /// a move leaves unbuilt the levels it adds where none of the operand's
-    /// variables is under them, and the conjunction takes the other
-    /// operand's levels there without visiting them, so that what a join
-    /// costs past the moves is the levels with variables of both operands
-    /// under them. Refused, each operand comes back with the scope it was
-    /// left on: `scope` once moved there, its own before.
-    ///
-    /// A shared operand is read in place: one already on `scope`
-    /// unchanged, one that is not copied and the copy moved.
-    pub(crate) fn and_onto<'m>(
+    /// The conjunction of `fa` and `fb`, each on the projection of the
+    /// variables it uses; refused, each comes back unchanged with its
+    /// scope. A shared operand is read in place.
+    pub(crate) fn and_restoring(
         &self,
         fa: impl Into<Part>,
-        first: Option<&'m [VarId]>,
         fb: impl Into<Part>,
-        second: Option<&'m [VarId]>,
-        scope: &VtreeScope,
     ) -> Result<Tdd, Box<(CompileError, Part, Part)>> {
-        let (fa, fb) = (fa.into(), fb.into());
-        let renaming = |own: &VtreeScope, map: Option<&'m [VarId]>| match (own.same(scope), map) {
-            (true, _) => Ok(Cow::Borrowed(&[][..])),
-            (false, Some(map)) => Ok(Cow::Borrowed(map)),
-            (false, None) => Self::scope_map(own, scope).map(Cow::Owned),
-        };
-        let (map_a, map_b) = match (renaming(&fa.1, first), renaming(&fb.1, second)) {
-            (Ok(a), Ok(b)) => (a, b),
-            (Err(e), _) | (_, Err(e)) => return Err(Box::new((e, fa, fb))),
-        };
-        let (Part(a, own_a), Part(b, own_b)) = (fa, fb);
+        let (Part(a, own_a), Part(b, own_b)) = (fa.into(), fb.into());
         let ((a, shared_a), (b, shared_b)) = (a.split(), b.split());
         self.engine
-            .and_onto(
-                lend(a, &shared_a),
-                |v| map_a[v.0 as usize - 1],
-                lend(b, &shared_b),
-                |v| map_b[v.0 as usize - 1],
-                scope.vtree(),
-            )
+            .and_restoring(lend(a, &shared_a), lend(b, &shared_b))
+            .map(|f| self.homed(f))
             .map_err(|refused| {
-                let left_on = |f: Read, own: VtreeScope| match Arc::ptr_eq(f.vtree(), scope.vtree())
-                {
-                    true => Part(f, scope.clone()),
-                    false => Part(f, own),
-                };
                 Box::new((
                     refused.error.into(),
-                    left_on(unlend(refused.f, &shared_a), own_a),
-                    left_on(unlend(refused.g, &shared_b), own_b),
+                    Part(unlend(refused.f, &shared_a), own_a),
+                    Part(unlend(refused.g, &shared_b), own_b),
                 ))
             })
     }
 
-    /// `and_onto` for a caller that keeps nothing it refuses: the
-    /// conjunction of `fa` and `fb` on `scope`, which holds both of their
-    /// scopes. Where neither is to be moved it is [`TddBackend::and`],
-    /// whose sweep frees each operand's levels as it goes, which a sweep
-    /// that may have to hand its operands back cannot (Roulette's
-    /// programs, whose operands share their scopes, ran 0.6% slower).
-    pub(crate) fn and_on(
+    /// [`TddBackend::and`] of two parts, a shared one read in place. Its
+    /// sweep frees each operand's levels as it goes, which a sweep that may
+    /// have to hand its operands back cannot (Roulette's programs ran 0.6%
+    /// slower on [`TddBackend::and_restoring`]).
+    pub(crate) fn and_parts(
         &self,
         fa: impl Into<Part>,
         fb: impl Into<Part>,
-        scope: &VtreeScope,
     ) -> Result<Tdd, CompileError> {
-        let (fa, fb) = (fa.into(), fb.into());
-        if fa.1.same(scope) && fb.1.same(scope) {
-            let ((a, shared_a), (b, shared_b)) = (fa.0.split(), fb.0.split());
-            return self.and(lend(a, &shared_a), lend(b, &shared_b));
-        }
-        self.and_onto(fa, None, fb, None, scope)
-            .map_err(|refused| refused.0)
+        let ((a, shared_a), (b, shared_b)) = (fa.into().0.split(), fb.into().0.split());
+        self.and(lend(a, &shared_a), lend(b, &shared_b))
     }
 
     /// The scope over every variable of the program.
@@ -568,16 +395,19 @@ impl TddBackend<'_> {
             vars.windows(2).all(|w| w[0] < w[1]),
             "a scope's variables are ascending and distinct"
         );
-        let vtree = self.vtree();
-        if vars.len() == vtree.num_leaves() as usize {
+        let home = self.home.borrow();
+        if vars.len() == home.num_leaves() as usize {
             return Ok(self.global());
         }
         if vars.is_empty() {
             return Err(CompileError::EmptyScope);
         }
-        let projected = self.projector.borrow_mut().project(&vtree, vars)?;
+        let projected = Vtree::projection(&home, vars.iter().copied()).map_err(|_| {
+            let outside = vars.iter().find(|&&v| home.rank(v).is_none());
+            CompileError::NotInScope(*outside.unwrap_or(&VarId(0)))
+        })?;
         Ok(VtreeScope {
-            vtree: Arc::new(projected),
+            vtree: projected,
             vars: Some(vars.into()),
         })
     }
@@ -596,71 +426,51 @@ impl TddBackend<'_> {
         );
         match parent.vars() {
             Some(held) if vars.len() == held.len() => Ok(parent.clone()),
-            // The projection of a projection is the projection.
-            _ => self.scope(vars),
+            Some(_) => self.narrowed(parent, vars),
+            None => self.scope(vars),
         }
     }
 
-    /// `f`, which lives on `from`, as a formula on `into`.
-    ///
-    /// `from`'s variables must be a subset of `into`'s; the compiler gets that
-    /// from the cone of a component containing the cone of everything it
-    /// depends on. Nothing is applied: the levels are copied.
-    pub(crate) fn embed(
-        &self,
-        f: Tdd,
-        from: &VtreeScope,
-        into: &VtreeScope,
-    ) -> Result<Tdd, CompileError> {
-        self.embed_moving(f, from, into, None)
-            .map_err(|refused| refused.0)
+    /// The projection of `parent`, a projected scope, on `vars`, a subset
+    /// of its variables in ascending order.
+    fn narrowed(&self, parent: &VtreeScope, vars: &[VarId]) -> Result<VtreeScope, CompileError> {
+        if vars.is_empty() {
+            return Err(CompileError::EmptyScope);
+        }
+        let tree = parent.vtree();
+        let narrowed = tree
+            .sub_projection(&self.home.borrow(), |leaf| {
+                vars.binary_search(&tree.leaf_var(leaf)).is_ok()
+            })
+            .map_err(|_| CompileError::EmptyScope)?;
+        Ok(VtreeScope {
+            vtree: narrowed,
+            vars: Some(vars.into()),
+        })
     }
 
-    /// [`embed`](Self::embed) of a read, a shared formula copied first
-    /// ([`Read::owned`]): the copy charges no work, where copying onto
-    /// `into` ([`embed_ref`](Self::embed_ref)) charges each level it
-    /// builds, so a shared read is charged what an owned one is.
-    pub(crate) fn embed_read(
-        &self,
-        f: Read,
-        from: &VtreeScope,
-        into: &VtreeScope,
-    ) -> Result<Tdd, CompileError> {
-        self.embed(f.owned(self)?, from, into)
-    }
-
-    /// `f`, which lives on `from` and depends on none of its variables but
-    /// `vars`, ascending, on the scope over `vars`: `into`, where the caller
-    /// holds that scope, and otherwise a new one, which it returns. The
-    /// inverse of [`embed`](Self::embed): the levels are copied, those of
-    /// the dropped variables left out.
+    /// The scope over `vars`, a subset of `from`'s variables in ascending
+    /// order: `into`, where the caller holds it, and otherwise a new one.
+    /// A formula of `from` that depends on none of its other variables is
+    /// a formula of it as it is, on the projection of the variables it
+    /// uses.
     pub(crate) fn restrict(
         &self,
-        f: &Tdd,
         from: &VtreeScope,
         vars: &[VarId],
         into: Option<&VtreeScope>,
-    ) -> Result<(Tdd, VtreeScope), CompileError> {
-        let local = |v: VarId| {
-            let v = from.vars().map_or(v, |held| held[v.0 as usize - 1]);
-            vars.binary_search(&v).ok().map(|i| VarId(i as u32 + 1))
-        };
-        let restricted = self.engine.project_to_vars(f, local, vars.len() as u32)?;
-        let own = VtreeScope {
-            vtree: Arc::clone(restricted.vtree()),
-            vars: Some(vars.into()),
-        };
-        match into {
-            Some(into) => Ok((self.embed(restricted, &own, into)?, into.clone())),
-            None => Ok((restricted, own)),
-        }
+    ) -> Result<VtreeScope, CompileError> {
+        Ok(match (into, from.vars()) {
+            (Some(into), _) => into.clone(),
+            (None, Some(_)) => self.narrowed(from, vars)?,
+            (None, None) => self.scope(vars)?,
+        })
     }
 
     /// `f`, which lives on `from`, with the program variable `renamed.0`
-    /// read as `renamed.1`, as a formula on `into`; `None` where `into` does
-    /// not hold `from`'s shape under that renaming. Nothing is applied: the
-    /// levels are copied.
-    pub(crate) fn embed_renamed(
+    /// read as `renamed.1`, as a formula of `into`; `None` where the home
+    /// does not hold `f`'s shape under that renaming.
+    pub(crate) fn transport_renamed(
         &self,
         f: &Tdd,
         from: &VtreeScope,
@@ -670,25 +480,17 @@ impl TddBackend<'_> {
         let Some(vars) = from.vars() else {
             return Ok(None);
         };
-        let mut map = Vec::with_capacity(vars.len());
-        for &v in vars {
-            let Some(local) = into.local_of(if v == old { new } else { v }) else {
-                return Ok(None);
-            };
-            map.push(local);
+        let image = |v: VarId| if v == old { new } else { v };
+        if !vars.iter().all(|&v| into.holds(image(v))) {
+            return Ok(None);
         }
-        self.embed_mapped(f, into, |v| map[v.0 as usize - 1], false)
+        self.transported(f, image)
     }
 
-    /// `f`, which lives on `from`, as a formula on `to` with local variable
-    /// `k + 1` of `from` read as `map[k]` of `to`, a local variable of it;
-    /// `None` where the two scopes differ in shape, that is where `to`'s
-    /// vtree is not `from`'s up to mirrors with each leaf renamed through
-    /// `map`, and on the global scope. Nothing is applied: the levels are
-    /// copied, a mirrored one with the sides of its pairs exchanged.
-    ///
-    /// The embed checks the shapes leaf for leaf, each level either as it
-    /// is or mirrored.
+    /// `f`, which lives on `from`, as a formula of `to` with variable
+    /// `from.vars()[k]` read as `map[k]`, a variable of `to`; `None` where
+    /// the two scopes differ in size, on the global scope, and where the
+    /// home does not hold `f`'s shape under the renaming up to mirrors.
     pub(crate) fn transport(
         &self,
         f: &Tdd,
@@ -696,37 +498,61 @@ impl TddBackend<'_> {
         to: &VtreeScope,
         map: &[VarId],
     ) -> Result<Option<Tdd>, CompileError> {
-        if from.vars().is_none() || to.vars().is_none() || from.len() != to.len() {
+        let (Some(vars), Some(_)) = (from.vars(), to.vars()) else {
+            return Ok(None);
+        };
+        if from.len() != to.len() {
             return Ok(None);
         }
         assert_eq!(
             map.len(),
-            from.len(),
-            "a local variable of `to` for each of `from`"
+            vars.len(),
+            "a variable of `to` for each of `from`"
         );
-        self.embed_mapped(f, to, |v| map[v.0 as usize - 1], true)
+        self.transported(f, |v| {
+            map[vars.binary_search(&v).expect("a leaf of `from`")]
+        })
+    }
+
+    /// `f` with each leaf read as its image under `map`, on the projection
+    /// of the home to the images (`Engine::transport`, no rotation); `None`
+    /// where the home does not hold `f`'s shape under `map`.
+    fn transported(
+        &self,
+        f: &Tdd,
+        map: impl Fn(VarId) -> VarId,
+    ) -> Result<Option<Tdd>, CompileError> {
+        match self.engine.transport(f, &self.home.borrow(), map, 0) {
+            Ok((moved, _)) => Ok(Some(self.homed(moved))),
+            Err(refused) => match refused.error {
+                TransportError::Variable { .. }
+                | TransportError::Overlap { .. }
+                | TransportError::Bound { .. } => Ok(None),
+                e => Err(e.into()),
+            },
+        }
     }
 
     pub(crate) fn zero(&self, scope: &VtreeScope) -> Tdd {
-        self.engine.zero(scope.vtree())
+        self.engine.zero(&scope.home())
     }
     pub(crate) fn one(&self, scope: &VtreeScope) -> Tdd {
-        self.engine.one(scope.vtree())
+        self.engine.one(&scope.home())
     }
     /// `lit` names a variable of the program; the backend renames it into
     /// `scope`.
     pub(crate) fn literal(&self, scope: &VtreeScope, lit: Literal) -> Result<Tdd, CompileError> {
         Ok(self
             .engine
-            .literal(scope.vtree(), Self::renamed(scope, lit)?)?)
+            .literal(&scope.home(), Self::held(scope, lit)?)?)
     }
     /// Conjunction of literals (`one` for none), built in one pass.
     pub(crate) fn cube(&self, scope: &VtreeScope, lits: &[Literal]) -> Result<Tdd, CompileError> {
         let mut renamed = Vec::with_capacity(lits.len());
         for &l in lits {
-            renamed.push(Self::renamed(scope, l)?);
+            renamed.push(Self::held(scope, l)?);
         }
-        Ok(self.engine.cube(scope.vtree(), renamed)?)
+        Ok(self.engine.cube(&scope.home(), renamed)?)
     }
     /// That exactly one of `vars` holds, or at most one, on `scope`, whose
     /// variables are `vars`, each once.
@@ -755,7 +581,7 @@ impl TddBackend<'_> {
         }
         let mut read = vec![false; vtree.num_nodes()];
         for &v in vars {
-            let local = Self::renamed(scope, Literal::pos(v))?;
+            let local = Self::held(scope, Literal::pos(v))?;
             let leaf = vtree
                 .leaf_of(local.var)
                 .expect("a scope's variables are its leaves");
@@ -801,7 +627,7 @@ impl TddBackend<'_> {
         };
         let mut f = b.finish(output).map_err(OperationError::from)?;
         self.minimize(&mut f, Reduce::Between)?;
-        Ok(f)
+        Ok(self.homed(f))
     }
     /// That none of `cubes` holds, and at most one of each group's
     /// variables, exactly one where it says so, on `scope`, which holds
@@ -811,7 +637,7 @@ impl TddBackend<'_> {
     /// pair of classes tried and per residual a pair carries.
     ///
     /// Built level by level ([`super::none_of::build`]) on the scope of
-    /// the variables the cubes and groups read, and embedded; of one
+    /// the variables the cubes and groups read; of one
     /// variable, a literal, true or false of `scope` itself
     /// ([`super::none_of::one_variable`]), without projecting a vtree of
     /// one leaf: a clause from one body of one fact is of one variable.
@@ -839,11 +665,24 @@ impl TddBackend<'_> {
             }));
         }
         let own = self.scope_of(scope, vars)?;
+        let global = |v: VarId| vars[v.0 as usize - 1];
+        let cubes: Vec<Vec<Literal>> = cubes
+            .iter()
+            .map(|cube| {
+                cube.iter()
+                    .map(|l| Literal::new(global(l.var), l.sign))
+                    .collect()
+            })
+            .collect();
+        let groups: Vec<(Vec<VarId>, bool)> = groups
+            .iter()
+            .map(|(group, exactly)| (group.iter().map(|&v| global(v)).collect(), *exactly))
+            .collect();
         let built = super::none_of::build(
             self.engine,
             own.vtree(),
-            cubes,
-            groups,
+            &cubes,
+            &groups,
             max_work,
             &mut self.none_of.borrow_mut(),
         )?;
@@ -852,13 +691,13 @@ impl TddBackend<'_> {
         // and mean the same, which is rare; what the reduction frees is the
         // classes no pair above uses.
         self.engine.reduce(&mut f, ReductionPlan::Prune)?;
-        Ok(Some(self.embed(f, &own, scope)?))
+        Ok(Some(self.homed(f)))
     }
     /// The diagram whose models are `models` on `scope`, which holds
     /// `vars`, ascending and distinct: each model is `vars.len().div_ceil(64)`
     /// words, bit `k` for `vars[k]`, and reads each of `vars`. Built on the
     /// scope of `vars` in one pass ([`tididi::Engine::from_models`]), the
-    /// canonical diagram of that set, and embedded.
+    /// canonical diagram of that set.
     pub(crate) fn of_models(
         &self,
         scope: &VtreeScope,
@@ -866,13 +705,11 @@ impl TddBackend<'_> {
         models: &[u64],
     ) -> Result<Tdd, CompileError> {
         let own = self.scope_of(scope, vars)?;
-        let local: Vec<VarId> = (1..=vars.len() as u32).map(VarId).collect();
-        let f = self.engine.from_models(own.vtree(), &local, models)?;
-        self.embed(f, &own, scope)
+        Ok(self.homed(self.engine.from_models(&own.home(), vars, models)?))
     }
     /// The scope of `vars` within `scope`, ascending and distinct: `scope`
-    /// itself where they are all its variables, whose local numbering is
-    /// then theirs, and its projection to them otherwise.
+    /// itself where they are all its variables, and its projection to them
+    /// otherwise.
     fn scope_of(&self, scope: &VtreeScope, vars: &[VarId]) -> Result<VtreeScope, CompileError> {
         match scope.vars() {
             Some(held) if held.len() == vars.len() => {
@@ -884,9 +721,10 @@ impl TddBackend<'_> {
             _ => self.subscope(scope, vars),
         }
     }
-    /// `v ∧ x ∨ ¬v ∧ y` for `x` and `y = ¬x` on `scope`, neither reading
-    /// the program variable `v`, where `v`'s leaf is a child of the scope's
-    /// root; `None` elsewhere, or where either is false.
+    /// `v ∧ x ∨ ¬v ∧ y` for `x` and `y = ¬x` on one projection, which
+    /// lacks the program variable `v`, where `v`'s leaf is a child of the
+    /// root of the projection with `v` added; `None` elsewhere, or where
+    /// either is false.
     ///
     /// Built rather than applied: the root's two pairs, `v` and `x`, `¬v`
     /// and `y`, over `x`'s levels and the nodes of `y` that `x` lacks.
@@ -903,22 +741,20 @@ impl TddBackend<'_> {
     /// would hash every node of both. A node's pairs are written sorted.
     pub(crate) fn select_at_root(
         &self,
-        scope: &VtreeScope,
         v: VarId,
         x: &Tdd,
         y: &Tdd,
     ) -> Result<Option<Tdd>, CompileError> {
-        let Some((c, v_left, xc, yc)) = root_selection(scope, v, x, y)? else {
+        let Some(sel) = root_selection(&self.home.borrow(), v, x, y)? else {
             return Ok(None);
         };
-        let vtree = scope.vtree();
-        let root = vtree.root();
+        let (vtree, onto) = (x.vtree(), &sel.onto);
         // A unit per pair looked up, where the engine charges about a unit
         // per product pair: `auto`'s work budget sees the build.
         self.engine
             .limits()
             .poll_host_work((x.pair_count() + y.pair_count()) as u64)?;
-        let mut b = Tdd::builder(self.engine, vtree)?;
+        let mut b = Tdd::builder(self.engine, onto)?;
         let key = |p: &ChildPair| (p.left.raw(), p.right.raw());
         // `to[t][j]` is where node `j` of level `t` of `y` went; `x`'s
         // nodes keep their places.
@@ -927,27 +763,28 @@ impl TddBackend<'_> {
         // implicit one's generated into `buf`.
         let (mut pairs, mut buf) = (Vec::new(), Vec::new());
         for t in vtree.bottomup() {
-            if t == root || vtree.node(t).is_leaf() {
+            if vtree.node(t).is_leaf() {
                 continue;
             }
             let (tl, tr) = vtree.children(t);
+            let at = sel.at(vtree, t);
             let at_x = x.level(t);
             let width = at_x.nodes().len();
             if (0..width).all(|i| at_x.pairs_read(i, &mut buf).is_sorted_by_key(key)) {
-                b.replace_level(self.engine, t, x.level_view(t))?;
+                b.replace_level(self.engine, at, x.level_view(t))?;
             } else {
                 for i in 0..width {
                     pairs.clear();
                     pairs.extend_from_slice(at_x.pairs_read(i, &mut buf));
                     pairs.sort_unstable_by_key(key);
-                    b.push(self.engine, t, &pairs)?;
+                    b.push(self.engine, at, &pairs)?;
                 }
             }
             let moved = |ch: VtreeIdx, e: EncodedChildRef| match to[ch.idx()].as_slice() {
                 [] => e,
                 at => EncodedChildRef::from_raw(at[e.raw() as usize]),
             };
-            let mut at = Vec::new();
+            let mut went = Vec::new();
             let (mut next, mut missed) = (0, 0);
             for (_, node) in y.level(t).internal_inputs_iter() {
                 pairs.clear();
@@ -955,7 +792,7 @@ impl TddBackend<'_> {
                 if !pairs.is_sorted_by_key(key) {
                     pairs.sort_unstable_by_key(key);
                 }
-                let level = b.level(t);
+                let level = b.level(at);
                 let mut found = |from: usize, to: usize| {
                     (from..to).find(|&i| level.pairs_read(i, &mut buf) == pairs.as_slice())
                 };
@@ -968,23 +805,31 @@ impl TddBackend<'_> {
                         missed += 1;
                         match found(0, next) {
                             Some(i) => i as u32,
-                            None => b.push(self.engine, t, &pairs)?.0,
+                            None => b.push(self.engine, at, &pairs)?.0,
                         }
                     }
-                    None => b.intern(self.engine, t, &pairs)?.0,
+                    None => b.intern(self.engine, at, &pairs)?.0,
                 };
-                at.push(i);
+                went.push(i);
             }
-            to[t.idx()] = at;
+            to[t.idx()] = went;
         }
-        let yc = to[c.idx()].get(yc as usize).copied().unwrap_or(yc);
-        let node = b.push(self.engine, root, &root_selection_pairs(v_left, xc, yc))?;
+        let c = vtree.root();
+        let yc = to[c.idx()].get(sel.yc as usize).copied().unwrap_or(sel.yc);
+        let root = onto.root();
+        let node = b.push(
+            self.engine,
+            root,
+            &root_selection_pairs(sel.v_left, sel.xc, yc),
+        )?;
         Ok(Some(
-            b.finish(TddNodeId {
-                vtree: root,
-                local: node,
-            })
-            .map_err(OperationError::from)?,
+            self.homed(
+                b.finish(TddNodeId {
+                    vtree: root,
+                    local: node,
+                })
+                .map_err(OperationError::from)?,
+            ),
         ))
     }
     /// `a ∧ b`, each operand owned or borrowed: a borrowed one is read in
@@ -994,22 +839,21 @@ impl TddBackend<'_> {
         a: impl Into<Cow<'a, Tdd>>,
         b: impl Into<Cow<'b, Tdd>>,
     ) -> Result<Tdd, CompileError> {
-        Ok(self.engine.and(a, b)?)
+        Ok(self.homed(self.engine.and(a, b)?))
     }
-    /// `a ∧ b` on `scope` ([`TddBackend::and_on`]), or both operands back,
-    /// each on the scope it was left on, once it has spent `work` units
-    /// without finishing; the stop as for [`TddBackend::within`].
+    /// `a ∧ b` ([`TddBackend::and_parts`]), or both operands back, each on
+    /// its own scope, once it has spent `work` units without finishing; the
+    /// stop as for [`TddBackend::within`].
     pub(crate) fn and_within(
         &self,
         a: Part,
         b: Part,
-        scope: &VtreeScope,
         work: u64,
     ) -> Result<Result<Tdd, (Part, Part)>, CompileError> {
         let Some((_scope, at)) = self.stop_after(work) else {
-            return Ok(Ok(self.and_on(a, b, scope)?));
+            return Ok(Ok(self.and_parts(a, b)?));
         };
-        match self.and_onto(a, None, b, None, scope) {
+        match self.and_restoring(a, b) {
             Ok(r) => Ok(Ok(r)),
             Err(refused) => match *refused {
                 (CompileError::Tdd(OperationError::Stopped), a, b) if self.work_units() >= at => {
@@ -1081,7 +925,7 @@ impl TddBackend<'_> {
     pub(crate) fn or(&self, a: Tdd, b: Tdd) -> Result<Tdd, CompileError> {
         let mut f = self.engine.or(a, b)?;
         self.engine.minimize(&mut f)?;
-        Ok(f)
+        Ok(self.homed(f))
     }
     /// `a ∧ (l_1 ∨ ... ∨ l_k)`, with `a` on `scope`.
     pub(crate) fn and_clause(
@@ -1092,9 +936,9 @@ impl TddBackend<'_> {
     ) -> Result<Tdd, CompileError> {
         let mut renamed = Vec::with_capacity(clause.len());
         for &l in clause {
-            renamed.push(Self::renamed(scope, l)?);
+            renamed.push(Self::held(scope, l)?);
         }
-        Ok(self.engine.and_clause(a, &renamed)?)
+        Ok(self.homed(self.engine.and_clause(a, &renamed)?))
     }
     /// `¬a`, minimized: tididi leaves the twins of an uncertified operand in
     /// its complement, and the conjunctions and vtree searches built on
@@ -1102,7 +946,7 @@ impl TddBackend<'_> {
     pub(crate) fn negate<'f>(&self, a: impl Into<Cow<'f, Tdd>>) -> Result<Tdd, CompileError> {
         let mut n = self.engine.negate(a)?;
         self.engine.minimize(&mut n)?;
-        Ok(n)
+        Ok(self.homed(n))
     }
     /// Reduce `f`. Between operations a backend may reduce less than fully,
     /// so the result is not necessarily the canonical form `equivalent`
@@ -1144,9 +988,15 @@ impl TddBackend<'_> {
     pub(crate) fn is_zero(&self, f: &Tdd) -> bool {
         f.is_zero()
     }
-    /// The size the backend pays for `f`.
+    /// The size the backend pays for `f`: the pairs its levels hold.
     pub(crate) fn size(&self, f: &Tdd) -> usize {
         f.pair_count()
+    }
+    /// The size the compile's search schedule reads for `f`: its pairs as if
+    /// it had a level at every node of the home, what the restructuring
+    /// search minimizes.
+    pub(crate) fn search_size(&self, f: &Tdd) -> usize {
+        f.embedded_pair_count()
     }
     /// The pairs of `f` its levels hold as their description rather than
     /// written ([`tididi::diagram::TddLevel::implicit`]).
@@ -1162,6 +1012,12 @@ impl TddBackend<'_> {
     /// clause.
     pub(crate) fn nodes(&self, f: &Tdd) -> usize {
         f.node_count()
+    }
+    /// The nodes `f` would hold placed on `on`, which holds its variables,
+    /// with a level at every node of `on`: one more for each of `on`'s
+    /// variables it does not use.
+    pub(crate) fn placed_nodes(&self, f: &Tdd, on: &VtreeScope) -> usize {
+        f.node_count() + on.len().saturating_sub(f.vtree().num_leaves() as usize)
     }
 
     /// The work clock the backend's operations advance, in its own units.
@@ -1187,6 +1043,11 @@ impl TddBackend<'_> {
     /// reached `at` ([`Self::pause`]).
     pub(crate) fn end_turn_at(&self, at: u64) {
         self.turn_end.set(Some(at));
+    }
+
+    /// The work at which the turn under way ends ([`Self::end_turn_at`]).
+    pub(crate) fn turn_end(&self) -> Option<u64> {
+        self.turn_end.get()
     }
 
     /// Whether the backend runs a turn with an end ([`Self::end_turn_at`]).
@@ -1239,6 +1100,18 @@ impl TddBackend<'_> {
         Ok(())
     }
 
+    /// Records that the step under way was stopped at the turn's end
+    /// `rest` units short of the run's stop: the turn is charged, and loses,
+    /// what the step would have spent up to that stop.
+    pub(crate) fn cut_short(&self, rest: u64) {
+        self.cut_rest.set(rest);
+    }
+
+    /// What [`Self::cut_short`] recorded, 0 where no step was cut short.
+    pub(crate) fn cut_rest(&self) -> u64 {
+        self.cut_rest.get()
+    }
+
     /// The estimate of the step the turn ended before
     /// ([`Self::pause_before`]), 0 where it did not.
     pub(crate) fn ended_before(&self) -> u64 {
@@ -1254,16 +1127,16 @@ impl TddBackend<'_> {
 
     /// Search for a global vtree on which `members` are smaller, sweeping
     /// until a sweep keeps no move, then running `restarts`, their seed
-    /// mixed with the members' live pairs so that each search draws its
-    /// own. The members must be every live formula on the global scope;
-    /// they keep their functions, and afterwards [`TddBackend::global`] is
-    /// the scope they live on.
+    /// mixed with the members' sizes so that each search draws its
+    /// own. The members must be every live formula; they keep their
+    /// functions, and afterwards the backend's home is the one their
+    /// projections are of.
     pub(crate) fn restructure(
         &self,
         members: &mut [&mut Tdd],
         restarts: PoolRestarts,
     ) -> Result<PoolSearchStats, CompileError> {
-        let pairs: usize = members.iter().map(|m| m.pair_count()).sum();
+        let pairs: usize = members.iter().map(|m| self.search_size(m)).sum();
         // No sweep or work limit: the library's default of four sweeps stops
         // the searches of the random graphs while they still gain, and the
         // compile's schedule, not a budget, bounds what searching costs.
@@ -1272,59 +1145,73 @@ impl TddBackend<'_> {
             .with_max_work_units(u64::MAX)
             .with_restarts(restarts.with_seed(restarts.seed ^ pairs as u64));
         // A search that stops part way keeps the moves it made: the members
-        // share the rotated vtree either way, and the backend follows them.
+        // are on projections of the rotated home either way, and the backend
+        // follows them.
         let found = self.engine.pool_search(members, &config);
-        if let Some(first) = members.first()
-            && !Arc::ptr_eq(first.vtree(), &self.vtree.borrow())
+        if let Some(home) = members.first().and_then(|first| first.vtree().home())
+            && !Arc::ptr_eq(&home, &self.home.borrow())
         {
-            *self.projector.borrow_mut() = Projector::new(first.vtree());
-            *self.vtree.borrow_mut() = Arc::clone(first.vtree());
+            *self.home.borrow_mut() = home;
         }
         Ok(found?)
     }
 }
 
-/// Where `scope`'s root has `v`'s leaf as a child and neither `x` nor `y`
-/// is zero or reads `v`: the other child `c` of the root, whether `v`'s
-/// leaf is on the left, and the node of `c` that each operand's root pair
-/// points to.
+/// Where [`TddBackend::select_at_root`] builds: the projection `onto` of
+/// `x`'s variables and `v`, whose root has `v`'s leaf on the left where
+/// `v_left` and `x`'s projection whole on the other side, and the root
+/// nodes of `x` and `y`.
+struct RootSelection {
+    onto: Arc<Vtree>,
+    v_left: bool,
+    xc: u32,
+    yc: u32,
+}
+
+impl RootSelection {
+    /// The node of `onto` that node `t` of `x`'s projection `vtree` is.
+    fn at(&self, vtree: &Vtree, t: VtreeIdx) -> VtreeIdx {
+        self.onto
+            .node_at_home(vtree.home_node(t))
+            .expect("`onto` holds every variable of `x`")
+    }
+}
+
 fn root_selection(
-    scope: &VtreeScope,
+    home: &Home,
     v: VarId,
     x: &Tdd,
     y: &Tdd,
-) -> Result<Option<(VtreeIdx, bool, u32, u32)>, CompileError> {
-    let vtree = scope.vtree();
-    let root = vtree.root();
-    if vtree.node(root).is_leaf() || x.is_zero() || y.is_zero() {
+) -> Result<Option<RootSelection>, CompileError> {
+    let (vx, vy) = (x.vtree(), y.vtree());
+    if vx.num_nodes() == 0 || x.is_zero() || y.is_zero() || vx.leaf_of(v).is_some() {
         return Ok(None);
     }
-    let leaf = vtree
-        .leaf_of(TddBackend::renamed(scope, Literal::pos(v))?.var)
-        .expect("a scope's variables are its leaves");
-    let (l, r) = vtree.children(root);
-    let (c, v_left) = match leaf {
-        _ if leaf == l => (r, true),
-        _ if leaf == r => (l, false),
+    let same = Arc::ptr_eq(vx, vy)
+        || vx.num_nodes() == vy.num_nodes()
+            && vx.bottomup().all(|t| vx.home_node(t) == vy.home_node(t));
+    let (root, out_x, out_y) = (vx.root(), x.output(), y.output());
+    if !same || out_x.vtree != root || out_y.vtree != root {
+        return Ok(None);
+    }
+    let vars = vx.leaf_bottomup().map(|(_, w)| w).chain([v]);
+    let onto = Vtree::projection(home, vars).map_err(|_| CompileError::NotInScope(v))?;
+    let (l, r) = onto.children(onto.root());
+    let v_left = match onto.leaf_of(v) {
+        Some(leaf) if leaf == l => true,
+        Some(leaf) if leaf == r => false,
         _ => return Ok(None),
     };
-    // Neither reads `v`: its root has one pair, `One` on `v`'s side.
-    let at_c = |f: &Tdd| -> Option<u32> {
-        let mut pairs = f.level(root).pairs_iter_of_idx(f.output().local.idx());
-        let (1, Some(p)) = (pairs.len(), pairs.next()) else {
-            return None;
-        };
-        let (at_v, at_c) = if v_left {
-            (p.left, p.right)
-        } else {
-            (p.right, p.left)
-        };
-        (at_v.raw() == ONE_LEAF_IDX.0).then_some(at_c.raw())
-    };
-    let (Some(xc), Some(yc)) = (at_c(x), at_c(y)) else {
+    let c = if v_left { r } else { l };
+    if onto.home_node(c) != vx.home_node(root) {
         return Ok(None);
-    };
-    Ok(Some((c, v_left, xc, yc)))
+    }
+    Ok(Some(RootSelection {
+        onto,
+        v_left,
+        xc: out_x.local.0,
+        yc: out_y.local.0,
+    }))
 }
 
 fn root_selection_pairs(v_left: bool, xc: u32, yc: u32) -> [ChildPair; 2] {
@@ -1346,6 +1233,7 @@ fn root_selection_pairs(v_left: bool, xc: u32, yc: u32) -> [ChildPair; 2] {
 mod tests {
     use super::*;
     use crate::tp::scope::scope_shape;
+    use crate::vtree::home_root;
     use tididi::vtree::VtreeNode;
 
     /// Xorshift draws from `rng`: each call a number below its argument.
@@ -1361,26 +1249,20 @@ mod tests {
     /// `v ∧ x ∨ ¬v ∧ y` for `x` and `y = ¬x` as `select_at_root` built it
     /// before it scanned `x`'s levels for `y`'s nodes: the levels of both
     /// interned side by side, each node's pairs sorted.
-    fn select_by_interning(
-        backend: &TddBackend,
-        scope: &VtreeScope,
-        v: VarId,
-        x: &Tdd,
-        y: &Tdd,
-    ) -> Option<Tdd> {
-        let (c, v_left, xc, yc) = root_selection(scope, v, x, y).unwrap()?;
-        let (engine, vtree) = (backend.engine, scope.vtree());
-        let root = vtree.root();
-        let mut b = Tdd::builder(engine, vtree).unwrap();
+    fn select_by_interning(backend: &TddBackend, v: VarId, x: &Tdd, y: &Tdd) -> Option<Tdd> {
+        let sel = root_selection(&backend.home.borrow(), v, x, y).unwrap()?;
+        let (engine, vtree) = (backend.engine, x.vtree());
+        let mut b = Tdd::builder(engine, &sel.onto).unwrap();
         let mut to: [Vec<Vec<u32>>; 2] = [
             vec![Vec::new(); vtree.num_nodes()],
             vec![Vec::new(); vtree.num_nodes()],
         ];
         for t in vtree.bottomup() {
-            if t == root || vtree.node(t).is_leaf() {
+            if vtree.node(t).is_leaf() {
                 continue;
             }
             let (tl, tr) = vtree.children(t);
+            let at_t = sel.at(vtree, t);
             for (k, f) in [x, y].into_iter().enumerate() {
                 let moved = |ch: VtreeIdx, e: EncodedChildRef| match to[k][ch.idx()].as_slice() {
                     [] => e,
@@ -1392,17 +1274,19 @@ mod tests {
                         .map(|p| ChildPair::new(moved(tl, p.left), moved(tr, p.right)))
                         .collect();
                     pairs.sort_unstable_by_key(|p| (p.left.raw(), p.right.raw()));
-                    at.push(b.intern(engine, t, &pairs).unwrap().0);
+                    at.push(b.intern(engine, at_t, &pairs).unwrap().0);
                 }
                 to[k][t.idx()] = at;
             }
         }
+        let c = vtree.root();
         let side = |k: usize, i: u32| to[k][c.idx()].get(i as usize).copied().unwrap_or(i);
+        let root = sel.onto.root();
         let node = b
             .push(
                 engine,
                 root,
-                &root_selection_pairs(v_left, side(0, xc), side(1, yc)),
+                &root_selection_pairs(sel.v_left, side(0, sel.xc), side(1, sel.yc)),
             )
             .unwrap();
         Some(
@@ -1444,9 +1328,12 @@ mod tests {
             to[t.idx()] = at;
         }
         let out = f.output();
+        let local = to[out.vtree.idx()]
+            .get(out.local.idx())
+            .map_or(out.local, |&i| NodeIdx(i));
         b.finish(TddNodeId {
             vtree: out.vtree,
-            local: NodeIdx(to[out.vtree.idx()][out.local.idx()]),
+            local,
         })
         .unwrap()
     }
@@ -1501,12 +1388,12 @@ mod tests {
                 Vtree::join(&leaf, &below).unwrap(),
                 Vtree::join(&below, &leaf).unwrap(),
             ] {
-                let tree = Arc::new(tree);
+                let tree = home_root(tree);
                 tree.context().run(|engine| {
                     let backend = TddBackend::new(engine, tree.clone());
                     let scope = backend.global();
-                    // Both operands settled on the scope below `v` and
-                    // embedded, as the compiler hands them over.
+                    // Both operands settled on the projection of the
+                    // variables they use, as the compiler hands them over.
                     let vars: Vec<VarId> = (1..n).map(VarId).collect();
                     let own = backend.scope(&vars).unwrap();
                     let mut x = backend.zero(&own);
@@ -1515,48 +1402,43 @@ mod tests {
                     }
                     backend.minimize(&mut x, Reduce::Settled).unwrap();
                     let y = backend.negate(x.clone()).unwrap();
-                    let (x, y) = (
-                        backend.embed(x, &own, &scope).unwrap(),
-                        backend.embed(y, &own, &scope).unwrap(),
-                    );
                     // The negation with its nodes in another order than `x`'s.
                     let other = reversed(engine, &y);
                     if x.is_zero() || y.is_zero() {
-                        assert!(backend.select_at_root(&scope, v, &x, &y).unwrap().is_none());
+                        assert!(backend.select_at_root(v, &x, &y).unwrap().is_none());
                         return;
                     }
                     let built = backend
-                        .select_at_root(&scope, v, &x, &y)
+                        .select_at_root(v, &x, &y)
                         .unwrap()
                         .expect("v is a child of the root");
-                    let interned = select_by_interning(&backend, &scope, v, &x, &y)
-                        .expect("v is a child of the root");
+                    let interned =
+                        select_by_interning(&backend, v, &x, &y).expect("v is a child of the root");
                     assert!(
                         same_levels(&built, &interned),
                         "seed {seed}: not the interned diagram"
                     );
                     let built = backend
-                        .select_at_root(&scope, v, &x, &other)
+                        .select_at_root(v, &x, &other)
                         .unwrap()
                         .expect("v is a child of the root");
-                    let interned = select_by_interning(&backend, &scope, v, &x, &other)
+                    let interned = select_by_interning(&backend, v, &x, &other)
                         .expect("v is a child of the root");
                     assert!(
                         same_levels(&built, &interned),
                         "seed {seed}: not the interned diagram of the other negation"
                     );
                     let yes = backend
-                        .and_clause(&scope, x.clone(), &[Literal::pos(v)])
+                        .and(x.clone(), backend.literal(&scope, Literal::pos(v)).unwrap())
                         .unwrap();
                     let no = backend
-                        .and_clause(&scope, y.clone(), &[Literal::neg(v)])
+                        .and(y.clone(), backend.literal(&scope, Literal::neg(v)).unwrap())
                         .unwrap();
                     let mut applied = backend.or(yes, no).unwrap();
                     backend.minimize(&mut applied, Reduce::Settled).unwrap();
                     assert!(backend.equivalent(&built, &applied).unwrap(), "seed {seed}");
-                    assert_eq!(
-                        built.pair_count(),
-                        applied.pair_count(),
+                    assert!(
+                        built.pair_count() <= applied.pair_count(),
                         "seed {seed}: not reduced"
                     );
                     let mut settled = built.clone();
@@ -1568,19 +1450,18 @@ mod tests {
                     );
                 });
             }
-            // Under a balanced tree of all of them `v` is no child of the root.
-            let tree = Arc::new(Vtree::balanced(n.max(4)));
+            // Under a balanced tree of all of them, ((1, 2), (3, 4)) at the
+            // top, `v` = 2 is no child of the root of the projection of 1, 2
+            // and 3.
+            let tree = home_root(Vtree::balanced(n.max(4)));
             tree.context().run(|engine| {
                 let backend = TddBackend::new(engine, tree.clone());
                 let scope = backend.global();
-                let x = backend.literal(&scope, Literal::pos(VarId(1))).unwrap();
-                let y = backend.literal(&scope, Literal::neg(VarId(1))).unwrap();
-                assert!(
-                    backend
-                        .select_at_root(&scope, VarId(2), &x, &y)
-                        .unwrap()
-                        .is_none()
-                );
+                let x = backend
+                    .cube(&scope, &[Literal::pos(VarId(1)), Literal::pos(VarId(3))])
+                    .unwrap();
+                let y = backend.negate(&x).unwrap();
+                assert!(backend.select_at_root(VarId(2), &x, &y).unwrap().is_none());
             });
         }
     }
@@ -1591,7 +1472,7 @@ mod tests {
     fn one_of_is_the_applied_disjunction_of_cubes() {
         for seed in 0..80u64 {
             let n = 1 + (seed % 12) as u32;
-            let tree = Arc::new(Vtree::random(n, seed));
+            let tree = home_root(Vtree::random(n, seed));
             let vars: Vec<VarId> = (1..=n).map(VarId).collect();
             let lits: Vec<Literal> = vars.iter().map(|&v| Literal::pos(v)).collect();
             tree.context().run(|engine| {
@@ -1704,7 +1585,7 @@ mod tests {
                     .wrapping_add(1442695040888963407),
             );
             let n = 2 + next(9) as u32;
-            let tree = Arc::new(Vtree::random(n, seed));
+            let tree = home_root(Vtree::random(n, seed));
             let mut groups: Vec<(Vec<VarId>, bool)> = Vec::new();
             let mut v = 1;
             while v < n && next(3) > 0 {
@@ -1755,7 +1636,7 @@ mod tests {
     #[test]
     fn none_of_builds_in_a_row_are_each_their_clauses() {
         let n = 10u32;
-        let tree = Arc::new(Vtree::random(n, 7));
+        let tree = home_root(Vtree::random(n, 7));
         let mut next = draws(0x9e37_79b9_7f4a_7c15);
         tree.context().run(|engine| {
             let backend = TddBackend::new(engine, tree.clone());
@@ -1810,7 +1691,7 @@ mod tests {
     /// clauses, on the global scope and on a scope of other variables too.
     #[test]
     fn none_of_one_variable_is_the_conjunction_of_its_clauses() {
-        let tree = Arc::new(Vtree::random(6, 3));
+        let tree = home_root(Vtree::random(6, 3));
         let x = VarId(4);
         let shapes: [&[bool]; 5] = [&[], &[true], &[false], &[true, false], &[true, true]];
         tree.context().run(|engine| {
@@ -1949,7 +1830,7 @@ mod tests {
                     spine
                 }
             };
-            let tree = Arc::new(tree);
+            let tree = home_root(tree);
             tree.context().run(|engine| {
                 let backend = TddBackend::new(engine, tree.clone());
                 let scope = backend.global();
@@ -2039,7 +1920,7 @@ mod tests {
                 }
                 Vtree::join(&Vtree::balanced_over(&ys).unwrap(), &spine).unwrap()
             };
-            let tree = Arc::new(tree);
+            let tree = home_root(tree);
             tree.context().run(|engine| {
                 let backend = TddBackend::new(engine, tree.clone());
                 let scope = backend.global();
@@ -2137,25 +2018,32 @@ mod tests {
     }
 
     /// Whether [`TddBackend::transport`] copies a formula on `from`, whose
-    /// local variable `k + 1` is in slot `from_slots[k]`, onto `to`, whose
-    /// local variable `j + 1` is in slot `to_slots[j]`, by the map the
+    /// variable `k + 1` is in slot `from_slots[k]`, onto `to`, whose
+    /// variable `j + 1` is in slot `to_slots[j]`, by the map the
     /// clause memo makes of the slots; checked against the formula built on
-    /// `to` where it does.
+    /// `to` where it does. Both are projections of one home, `from` beside
+    /// `to` with its variables `j + 1` renamed `n + j + 1`.
     fn transports(
-        backend: &TddBackend,
+        engine: &Engine,
         from: &Arc<Vtree>,
         from_slots: &[u32],
         to: &Arc<Vtree>,
         to_slots: &[u32],
     ) -> bool {
         let n = from.num_leaves();
-        let scope = |vtree: &Arc<Vtree>, first: u32| VtreeScope {
-            vtree: vtree.clone(),
-            vars: Some((first..first + n).map(VarId).collect()),
+        let shift: Vec<VarId> = (n + 1..=2 * n).map(VarId).collect();
+        let shifted = rebuilt(to, to.root(), &shift, &|_| false);
+        let home = home_root(Vtree::join(from, &shifted).unwrap());
+        let backend = TddBackend::new(engine, home);
+        let scope = |first: u32| {
+            backend
+                .scope(&(first..first + n).map(VarId).collect::<Vec<_>>())
+                .unwrap()
         };
+        let (on_from, on_to) = (scope(1), scope(n + 1));
         let mut local = vec![VarId(0); to_slots.len()];
         for (j, &s) in to_slots.iter().enumerate() {
-            local[s as usize] = VarId(j as u32 + 1);
+            local[s as usize] = VarId(n + j as u32 + 1);
         }
         let map: Vec<VarId> = from_slots.iter().map(|&s| local[s as usize]).collect();
         let lit = |k: usize, v: VarId| {
@@ -2165,24 +2053,28 @@ mod tests {
                 v.0 as i32
             }
         };
-        let f = backend
-            .engine
-            .cube(from, (0..n as usize).map(|k| lit(k, VarId(k as u32 + 1))))
+        let f = engine
+            .cube(
+                &on_from.home(),
+                (0..n as usize).map(|k| lit(k, VarId(k as u32 + 1))),
+            )
             .unwrap();
-        let copied = backend
-            .transport(&f, &scope(from, 1), &scope(to, n + 1), &map)
-            .unwrap();
+        let copied = backend.transport(&f, &on_from, &on_to, &map).unwrap();
         if let Some(copied) = &copied {
-            let renamed = backend
-                .engine
-                .cube(to, (0..n as usize).map(|k| lit(k, map[k])))
+            let renamed = engine
+                .cube(&on_to.home(), (0..n as usize).map(|k| lit(k, map[k])))
                 .unwrap();
             assert!(
-                backend.engine.equivalent(copied, &renamed).unwrap(),
+                engine.equivalent(copied, &renamed).unwrap(),
                 "the copy is the formula renamed"
             );
         }
         copied.is_some()
+    }
+
+    /// The slot of variable `v`, `slots[v - 1]`.
+    fn slot_of(slots: &[u32]) -> impl Fn(VarId) -> u32 + '_ {
+        |v| slots[v.0 as usize - 1]
     }
 
     /// A scope's tree renamed, its slots following the renaming, and
@@ -2196,7 +2088,6 @@ mod tests {
         for seed in 0..48u64 {
             let n = 1 + (seed % 12) as u32;
             let from = Arc::new(Vtree::random(n, seed));
-            let backend = TddBackend::new(&engine, from.clone());
             let from_slots = shuffled(n, seed);
             let rename: Vec<VarId> = shuffled(n, seed + 1000)
                 .into_iter()
@@ -2229,15 +2120,15 @@ mod tests {
                         .collect()
                 })),
             }
-            let here = scope_shape(&from, &from_slots, &mut hashes);
+            let here = scope_shape(&from, slot_of(&from_slots), &mut hashes);
             for set in &sets {
                 let to = Arc::new(rebuilt(&from, from.root(), &rename, &|t| set.contains(&t)));
                 assert!(
-                    transports(&backend, &from, &from_slots, &to, &to_slots),
+                    transports(&engine, &from, &from_slots, &to, &to_slots),
                     "seed {seed}: mirrored at {set:?}, the transport takes it"
                 );
                 assert_eq!(
-                    scope_shape(&to, &to_slots, &mut hashes),
+                    scope_shape(&to, slot_of(&to_slots), &mut hashes),
                     here,
                     "seed {seed}: mirrored at {set:?}"
                 );
@@ -2256,11 +2147,10 @@ mod tests {
             let n = 1 + (seed % 6) as u32;
             let from = Arc::new(Vtree::random(n, seed));
             let to = Arc::new(Vtree::random(n, seed / 6 + 7919));
-            let backend = TddBackend::new(&engine, from.clone());
             let (from_slots, to_slots) = (shuffled(n, seed), shuffled(n, seed / 3));
-            let took = transports(&backend, &from, &from_slots, &to, &to_slots);
-            let alike = scope_shape(&from, &from_slots, &mut hashes)
-                == scope_shape(&to, &to_slots, &mut hashes);
+            let took = transports(&engine, &from, &from_slots, &to, &to_slots);
+            let alike = scope_shape(&from, slot_of(&from_slots), &mut hashes)
+                == scope_shape(&to, slot_of(&to_slots), &mut hashes);
             assert_eq!(alike, took, "seed {seed}");
             if took { taken += 1 } else { refused += 1 }
         }

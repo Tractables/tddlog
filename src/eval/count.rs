@@ -724,6 +724,9 @@ impl<V: Value> Counted<V> {
         if f.is_zero() {
             return Scaled::new(V::ZERO, 0);
         }
+        if f.vtree().num_nodes() == 0 {
+            return Scaled::new(V::ONE, 0);
+        }
         let output = f.output();
         Scaled::new(
             self.up[output.vtree.idx()][output.local.idx()],
@@ -734,7 +737,7 @@ impl<V: Value> Counted<V> {
     /// Whether the weighted count of `f`, the diagram counted, is exact:
     /// always, in [`Count`]s.
     pub fn exact(&self, f: &tididi::Tdd) -> bool {
-        f.is_zero() || self.exact[f.output().vtree.idx()]
+        f.is_zero() || f.vtree().num_nodes() == 0 || self.exact[f.output().vtree.idx()]
     }
 
     /// The count of the models through each node of level `t` of `f`, the
@@ -1085,6 +1088,9 @@ impl<V: Value> Counted<V> {
     /// `f`'s levels with their slots, a slot per node reference, and the
     /// leaf levels' counts, the weights of their three nodes; the passes
     /// read a level of `grid_min` pairs or more as a grid where it is one.
+    /// A variable `f`'s vtree lacks weighs 1: an indicator `f` has no leaf
+    /// for has no link in `f`, unlike an unread leaf, which weighs its
+    /// `One` weight.
     fn leaves(
         f: &tididi::Tdd,
         w: &Probabilities,
@@ -1334,8 +1340,7 @@ pub(super) fn level_pairs(d: &tididi::Tdd, t: tididi::vtree::VtreeIdx) -> usize 
 
 /// The node of each level of `f` that is true over the level's variables,
 /// if the level has one: the `One` node of a leaf, and an internal node
-/// with the one pair of its children's true nodes. Every level outside a
-/// formula's cone has one, since embedding copies it there.
+/// with the one pair of its children's true nodes.
 pub(super) fn true_nodes(f: &tididi::Tdd) -> Result<Vec<Option<usize>>, tididi::OperationError> {
     use tididi::diagram::{ChildRef, ONE_LEAF_IDX};
     let vtree = f.vtree();
@@ -1369,6 +1374,9 @@ pub(super) fn true_nodes(f: &tididi::Tdd) -> Result<Vec<Option<usize>>, tididi::
 /// iff `spans[t].0 <= spans[a].0 <= spans[t].1`.
 pub(crate) fn spans(vtree: &tididi::vtree::Vtree) -> Vec<(u32, u32)> {
     let mut out = vec![(0, 0); vtree.num_nodes()];
+    if out.is_empty() {
+        return out;
+    }
     let mut next = 0u32;
     let mut stack = vec![(vtree.root(), false)];
     while let Some((t, done)) = stack.pop() {

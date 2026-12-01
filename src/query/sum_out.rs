@@ -1,43 +1,37 @@
-//! Summing out the evidence walk's finished subtrees, where only `P(e)` is
-//! wanted.
+//! Summing out the evidence walk's finished variables, where only `P(e)`
+//! is wanted.
 //!
 //! Where no query reads the evidence formula (`--no-queries`), the walk's
 //! result is only counted, and a variable can be summed out of a join's
-//! result once no later join can read it. A subtree `t` of the result's
-//! scope is finished where the global node over its leaves, `g`, holds no
-//! variable another slot holds: no later join can then put another
-//! operand's variable under the image of `t`, and every later scope has
-//! `g`'s variables of the result where this one has them. Slots hold the
-//! variables of the observations conjoined into them, and a join's
-//! operands hold their shared variables once more than its result does; so
-//! `t` is finished where the holdings of the variables under `g`, summed,
-//! are the result's own variables under `g`. A Fenwick tree over the
-//! global vtree's leaves holds the holdings, and a sparse table over the
-//! nodes that split adjacent leaves finds `g`.
+//! result once no later join can read it: no slot but the result holds it.
+//! Slots hold the variables of the observations conjoined into them, and a
+//! join's operands hold their shared variables once more than its result
+//! does; so a variable of the result is finished where its holdings are
+//! one.
 //!
-//! A join sums out every finished subtree of its scope as it builds it
-//! (`Engine::and_marginalizing`, which folds each cell of such a subtree
-//! into a weighted value before its pairs are kept). The weights are
-//! scaled floats (`Arithmetic::ScaledFloat`): a subtree whose parent the
-//! join also sums out keeps its values in columns of 8 bytes a value that
-//! the parent reads and drops, and only the topmost finished subtrees keep
-//! their values. Such a join runs on its scope's copy weighted by the
-//! facts' weights (`ScopeTable::weighted`), where every diagram is weighted
-//! and carries no weights of its own; a later join places a result with a
-//! summed-out level there by its values (`Engine::embed_over`) and
-//! conjoins weighted, and the walk's last result is counted by its
-//! weighted value.
+//! A join sums out every finished variable as it builds the result
+//! (`Engine::and_marginalizing_where`, which folds each cell of a subtree
+//! of finished variables into a weighted value before its pairs are
+//! kept). The weights are scaled floats (`Arithmetic::ScaledFloat`): a
+//! subtree whose parent the join also sums out keeps its values in columns
+//! of 8 bytes a value that the parent reads and drops, and only the
+//! topmost finished subtrees keep their values. Such a join runs on a copy
+//! of the home weighted by the facts' weights: an operand still on the
+//! unweighted home is moved to the same projection of the copy
+//! (`Engine::transport`), and the result stays there. A subtree summed whole is a region of its projection; a later
+//! join conjoins it weighted where it is, and the walk's last result is
+//! counted by its weighted value.
 //! The UAI 2022 PR protein networks 1bxv and 1jer held 2.1 and 4.3 GB at
 //! their peak instead of 10.1 and 15.1 GB in signed logs and maximal
 //! subtrees.
 
-use std::borrow::Cow;
+use std::sync::Arc;
 
 use num_rational::BigRational;
-use tididi::diagram::LiteralWeights;
-use tididi::restructure::EmbedError;
-use tididi::vtree::{VarId, VtreeIdx};
-use tididi::{OperationError, Tdd};
+use tididi::diagram::{Arithmetic, FreeWeight, LiteralWeights, RationalWeights, Weights};
+use tididi::restructure::TransportError;
+use tididi::vtree::{Home, VarId};
+use tididi::{Tdd, Vtree};
 
 use super::{Formula, Scopes};
 use crate::eval::Probabilities;
@@ -47,28 +41,19 @@ use crate::tp::{CompileError, TddBackend, VtreeScope};
 /// A join refused: the error, and both operands.
 type Refused = Box<(CompileError, Part, Part)>;
 
-/// The finished subtrees of the walk's joins (see the module
-/// documentation).
+/// The finished variables of the walk's joins, and the facts' weights to
+/// sum them out under (see the module documentation).
 pub(super) struct SumOut {
     /// Per slot, the program variables of the observations conjoined into
     /// it, ascending, and how many more of them collapses dropped
     /// ([`SumOut::collapse`]).
     support: Vec<Vec<VarId>>,
     dropped_from: Vec<usize>,
-    /// The global vtree's leaves from left to right: each program
-    /// variable's position, each node's positions `[lo, hi)`, each node's
-    /// depth, and for position `k`, the node whose children split `k` from
-    /// `k + 1`; `shallowest[j][k]` is the shallowest of those over `k ..
-    /// k + 2^j`. The global node over positions `lo < hi` is the
-    /// shallowest split between them.
-    position: Vec<u32>,
-    range: Vec<(u32, u32)>,
-    depth: Vec<u32>,
-    split: Vec<VtreeIdx>,
-    leaf_at: Vec<VtreeIdx>,
-    shallowest: Vec<Vec<u32>>,
-    /// A Fenwick tree over positions: the slots holding each variable.
+    /// By program variable: the slots holding it.
     held: Vec<i64>,
+    /// The home weighted by the facts' weights, where every join with a
+    /// summed-out or weighted operand runs.
+    home: Home,
     /// The join begun: its result's variables, the variables its
     /// operands share, whose holdings it dropped, and the variables
     /// collapses dropped from its operands and its result.
@@ -80,11 +65,10 @@ pub(super) struct SumOut {
     dropped: Vec<bool>,
     any_dropped: bool,
     /// By program variable: the live slots whose scope holds it, a join
-    /// begun's operands left out, and the live slots on the global scope,
+    /// begun's operands left out; and the live slots on the global scope,
     /// which holds every variable. A slot's scope can hold variables its
-    /// observations do not read (a group's joins are built on the scope of
-    /// the whole group, an operand given back goes back on the join's
-    /// scope), and a collapse drops only a variable no scope holds.
+    /// observations do not read (an operand given back goes back on the
+    /// join's scope), and a collapse drops only a variable no scope holds.
     scoped: Vec<i32>,
     global_scopes: i32,
     /// The joins that summed out as they were built, the other joins with
@@ -96,69 +80,30 @@ pub(super) struct SumOut {
 }
 
 impl SumOut {
-    /// On the global vtree `tree`.
-    pub(super) fn new(tree: &tididi::Vtree) -> Self {
-        let n = tree.num_nodes();
-        let mut range = vec![(0u32, 0u32); n];
-        let mut depth = vec![0u32; n];
-        let mut leaf_at = Vec::new();
-        let mut position = vec![0u32; tree.num_vars() as usize + 1];
-        // Left before right, each node's range closed after its children's.
-        let mut stack = vec![(tree.root(), false)];
-        while let Some((t, done)) = stack.pop() {
-            let node = tree.node(t);
-            if node.is_leaf() {
-                let p = leaf_at.len() as u32;
-                position[tree.leaf_var(t).0 as usize] = p;
-                leaf_at.push(t);
-                range[t.idx()] = (p, p + 1);
-            } else if done {
-                let (l, r) = tree.children(t);
-                range[t.idx()] = (range[l.idx()].0, range[r.idx()].1);
-            } else {
-                let (l, r) = tree.children(t);
-                depth[l.idx()] = depth[t.idx()] + 1;
-                depth[r.idx()] = depth[t.idx()] + 1;
-                stack.push((t, true));
-                stack.push((r, false));
-                stack.push((l, false));
-            }
-        }
-        let leaves = leaf_at.len();
-        let mut split = vec![tree.root(); leaves.saturating_sub(1)];
-        for t in tree.bottomup() {
-            if !tree.node(t).is_leaf() {
-                let (l, _) = tree.children(t);
-                split[range[l.idx()].1 as usize - 1] = t;
-            }
-        }
-        let mut shallowest = vec![(0..split.len() as u32).collect::<Vec<u32>>()];
-        let mut span = 1;
-        while 2 * span <= split.len() {
-            let below = shallowest.last().unwrap();
-            let level: Vec<u32> = (0..=split.len() - 2 * span)
-                .map(|k| {
-                    let (x, y) = (below[k], below[k + span]);
-                    if depth[split[y as usize].idx()] < depth[split[x as usize].idx()] {
-                        y
-                    } else {
-                        x
-                    }
-                })
-                .collect();
-            shallowest.push(level);
-            span *= 2;
-        }
+    /// On the global vtree `tree`, with the facts' weights `w`.
+    pub(super) fn new(tree: &tididi::Vtree, w: &Probabilities) -> Self {
+        let rational = |x: f64| BigRational::from_float(x).expect("a weight is finite");
+        let weights: Vec<_> = (1..w.pos.len())
+            .map(|v| LiteralWeights {
+                negative: rational(w.neg[v]),
+                positive: rational(w.pos[v]),
+            })
+            .collect();
+        // Every variable a summed-out diagram can lack weighs one: a fact's
+        // two weights total one, and the formula holds the link of every
+        // indicator in its cone.
+        let weights = Weights::new(
+            RationalWeights::from_literals(&weights),
+            Arithmetic::ScaledFloat,
+        )
+        .with_free(FreeWeight::One);
+        let home = Home::weighted(Vtree::clone(tree), weights)
+            .expect("every program variable has a weight");
         SumOut {
             support: Vec::new(),
             dropped_from: Vec::new(),
-            position,
-            range,
-            depth,
-            split,
-            leaf_at,
-            shallowest,
-            held: vec![0; leaves + 1],
+            held: vec![0; tree.num_vars() as usize + 1],
+            home,
             merged: Vec::new(),
             shared: Vec::new(),
             merged_dropped: 0,
@@ -173,37 +118,15 @@ impl SumOut {
     }
 
     fn hold(&mut self, v: VarId, delta: i64) {
-        let mut i = self.position[v.0 as usize] as usize + 1;
-        while i < self.held.len() {
-            self.held[i] += delta;
-            i += i & i.wrapping_neg();
-        }
+        self.held[v.0 as usize] += delta;
     }
 
-    /// The holdings of the variables at positions before `p`.
-    fn held_before(&self, p: u32) -> i64 {
-        let (mut i, mut s) = (p as usize, 0);
-        while i > 0 {
-            s += self.held[i];
-            i &= i - 1;
-        }
-        s
-    }
-
-    /// The global node over positions `lo ..= hi`.
-    fn over(&self, lo: u32, hi: u32) -> VtreeIdx {
-        if lo == hi {
-            return self.leaf_at[lo as usize];
-        }
-        let (lo, hi) = (lo as usize, hi as usize);
-        let j = (usize::BITS - 1 - (hi - lo).leading_zeros()) as usize;
-        let (x, y) = (self.shallowest[j][lo], self.shallowest[j][hi - (1 << j)]);
-        let (x, y) = (self.split[x as usize], self.split[y as usize]);
-        if self.depth[y.idx()] < self.depth[x.idx()] {
-            y
-        } else {
-            x
-        }
+    /// Whether no slot but the join begun's result holds `v`. A slot's
+    /// scope can hold variables its diagram lacks, which do not count: the
+    /// diagram is on the projection of the variables it uses, and its
+    /// observations read them all.
+    fn summable(&self, v: VarId) -> bool {
+        self.held[v.0 as usize] == i64::from(self.merged.binary_search(&v).is_ok())
     }
 
     /// Slot `id` holds an observation on `scope`.
@@ -245,7 +168,7 @@ impl SumOut {
 
     /// Before the join of slots `a` and `b`, on `scope_a` and `scope_b`:
     /// their variables merged, the holdings of those they share dropped to
-    /// the result's one, and their scopes out of the live ones.
+    /// the result's one, and their scopes out of the counted ones.
     /// [`SumOut::undo`] puts the holdings back where the join does not
     /// happen, and the walk enters the scopes the operands are given back
     /// on.
@@ -313,121 +236,115 @@ impl SumOut {
         self.dropped_from[out] = self.merged_dropped;
     }
 
-    /// The join begun's result `f`, on `scope`, moved onto the scope of the
-    /// variables a later join can still read (`Engine::project_over`).
-    /// Each topmost summed-out subtree keeps its level over one leaf of
-    /// each side, and its other variables leave the scope, the result's
-    /// variables and the holdings: its level's values sum over them, and no
-    /// later join reads them. Every later join then carries one level and
-    /// two leaves for the subtree instead of all its levels. A refusal of
-    /// the budget or the stop leaves `f` on `scope`, for the walk to meet
-    /// it there.
+    /// The scope of the join begun's result `f`, `scope` narrowed to the
+    /// variables a later join can still read.
+    /// The variables of a region of `f`, and those of `scope` under a
+    /// topmost summed-out level that are no leaf of `f`, leave the scope,
+    /// the result's variables and the holdings: the level's values sum over
+    /// them, and no later join reads them.
     pub(super) fn collapse(
         &mut self,
-        backend: &TddBackend,
         scopes: &Scopes,
-        f: Tdd,
+        f: &Tdd,
         scope: VtreeScope,
-    ) -> Result<(Tdd, VtreeScope), CompileError> {
+    ) -> Result<VtreeScope, CompileError> {
         let Some(vars) = scope.vars() else {
-            return Ok((f, scope));
+            return Ok(scope);
         };
-        let tree = scope.vtree();
-        // Local variables to drop: under a topmost marginal level, all but
-        // the first leaf of each side, where no other live slot's scope
-        // holds one of them. A scope can hold variables its slot does not
-        // read, and a later join on the union with it would bring a
-        // dropped variable back, its weights counted again.
-        if self.global_scopes > 0 {
-            return Ok((f, scope));
+        let own = Arc::clone(f.vtree());
+        if own.num_nodes() == 0 {
+            return Ok(scope);
         }
-        let mut gone = vec![false; vars.len() + 1];
-        let mut any = false;
+        let tree = scope.vtree();
+        // Variables to drop: under a topmost marginal level, every
+        // variable of the scope under its home node that is no leaf of the
+        // formula, where no other live slot's scope holds one of them. A
+        // scope can hold variables its slot does not read, and a later join
+        // on the union with it would bring a dropped variable back, its
+        // weights counted again.
+        if self.global_scopes > 0 {
+            return Ok(scope);
+        }
+        // The conjunction left each subtree it summed whole as a region,
+        // whose variables are no longer the result's: they leave the scope
+        // with nothing to project.
+        let mut gone: Vec<VarId> = vars
+            .iter()
+            .copied()
+            .filter(|&v| self.scoped[v.0 as usize] == 0 && own.region_of(v).is_some())
+            .collect();
         let mut leaves = Vec::new();
-        let first_leaf = |mut t: VtreeIdx| {
-            while !tree.node(t).is_leaf() {
-                t = tree.children(t).0;
-            }
-            t
-        };
-        let mut stack = vec![tree.root()];
+        let mut stack = vec![own.root()];
         while let Some(t) = stack.pop() {
-            if tree.node(t).is_leaf() {
+            if own.node(t).is_leaf() {
                 continue;
             }
-            let (l, r) = tree.children(t);
+            let (l, r) = own.children(t);
             if !f.level(t).is_marginal() {
                 stack.push(l);
                 stack.push(r);
                 continue;
             }
-            let keep = [first_leaf(l), first_leaf(r)];
-            let mut under = vec![t];
+            let at = tree
+                .node_at_home(own.home_node(t))
+                .expect("a formula's scope holds its variables");
+            let mut under = vec![at];
             leaves.clear();
             while let Some(u) = under.pop() {
                 if tree.node(u).is_leaf() {
-                    if !keep.contains(&u) {
-                        leaves.push(tree.leaf_var(u).0 as usize);
-                    }
+                    leaves.push(tree.leaf_var(u));
                 } else {
                     let (a, b) = tree.children(u);
                     under.push(a);
                     under.push(b);
                 }
             }
-            if leaves
-                .iter()
-                .all(|&local| self.scoped[vars[local - 1].0 as usize] == 0)
-            {
-                for &local in &leaves {
-                    gone[local] = true;
-                    any = true;
-                }
+            leaves.retain(|&v| own.leaf_of(v).is_none());
+            if leaves.iter().all(|v| self.scoped[v.0 as usize] == 0) {
+                gone.extend_from_slice(&leaves);
             }
         }
-        if !any {
-            return Ok((f, scope));
+        if gone.is_empty() {
+            return Ok(scope);
         }
-        let mut kept = Vec::with_capacity(vars.len());
-        let mut renamed = vec![VarId(0); vars.len() + 1];
-        for (i, &v) in vars.iter().enumerate() {
-            if gone[i + 1] {
-                continue;
+        gone.sort_unstable();
+        let kept: Vec<VarId> = vars
+            .iter()
+            .copied()
+            .filter(|v| gone.binary_search(v).is_err())
+            .collect();
+        // `Scopes::over` gives the whole program for no variable.
+        let reduced = match kept.is_empty() {
+            true => {
+                let home = tree.home().expect("a scope is a projection of the home");
+                VtreeScope::new(Vtree::empty_projection(&home), &[])
             }
-            kept.push(v);
-            renamed[i + 1] = VarId(kept.len() as u32);
-        }
-        let reduced = scopes.weighted(&scopes.over(&kept)?)?;
-        let local_of = |v: VarId| (!gone[v.0 as usize]).then(|| renamed[v.0 as usize]);
-        let g = match backend.engine.project_over(&f, reduced.vtree(), local_of) {
-            Ok(g) => g,
-            Err(EmbedError::Operation(OperationError::OverBudget | OperationError::Stopped)) => {
-                return Ok((f, scope));
-            }
-            Err(e) => return Err(e.into()),
+            false => scopes.over(&kept)?,
         };
-        for (i, &v) in vars.iter().enumerate() {
-            if gone[i + 1] {
-                self.hold(v, -1);
-                self.dropped[v.0 as usize] = true;
-                self.collapsed += 1;
-                self.merged_dropped += 1;
-            }
+        debug_assert!(
+            gone.iter().all(|&v| own.leaf_of(v).is_none()),
+            "a dropped variable is no leaf of the formula"
+        );
+        for &v in &gone {
+            self.hold(v, -1);
+            self.dropped[v.0 as usize] = true;
+            self.collapsed += 1;
+            self.merged_dropped += 1;
         }
         self.any_dropped = true;
         self.merged.retain(|v| !self.dropped[v.0 as usize]);
-        Ok((g, reduced))
+        Ok(reduced)
     }
 
-    /// Panics where `scope` holds a variable a collapse dropped: its
-    /// weights are in a summed-out level's values already, and a placement
-    /// there would count them again. The walk's scopes are unions of its
-    /// slots' scopes, which never hold one.
-    pub(super) fn check_scope(&self, scope: &VtreeScope) {
+    /// Panics where a scope over `vars` (`None` for the whole program) holds
+    /// a variable a collapse dropped: its weights are in a summed-out level's
+    /// values already, and a placement there would count them again. The
+    /// walk's scopes are unions of its slots' scopes, which never hold one.
+    pub(super) fn check_scope(&self, vars: Option<&[VarId]>) {
         if !self.any_dropped {
             return;
         }
-        let back = match scope.vars() {
+        let back = match vars {
             Some(vars) => vars.iter().find(|v| self.dropped[v.0 as usize]).copied(),
             None => self
                 .dropped
@@ -441,181 +358,112 @@ impl SumOut {
         );
     }
 
-    /// The finished internal nodes of `scope`'s vtree for the join begun,
-    /// whose operands hold `pairs` pairs: none where they hold none. A node
-    /// is finished where no slot but the result holds a variable under the
-    /// global node over its leaves. Every finished node is a target, not
-    /// only the maximal ones: each level under a target then folds its
-    /// cells into values as it is built, instead of holding them as pairs
-    /// until the target above it is folded.
-    pub(super) fn targets(&self, scope: &VtreeScope, pairs: usize) -> Vec<VtreeIdx> {
+    /// What the join begun sums out, its operands holding `pairs` pairs:
+    /// `None` where it sums no variable, as where they hold no pairs, and
+    /// whether it sums every variable, which makes the result a weight.
+    pub(super) fn sums(&self, pairs: usize) -> Option<bool> {
         if pairs == 0 {
-            return Vec::new();
+            return None;
         }
-        let tree = scope.vtree();
-        let global = |local: VarId| match scope.vars() {
-            Some(vars) => vars[local.0 as usize - 1],
-            None => local,
-        };
-        let n = tree.num_nodes();
-        let mut ends = vec![(0u32, 0u32); n];
-        let mut own = vec![0i64; n];
-        let mut finished = vec![false; n];
-        for t in tree.bottomup() {
-            if tree.node(t).is_leaf() {
-                let v = global(tree.leaf_var(t));
-                let p = self.position[v.0 as usize];
-                ends[t.idx()] = (p, p);
-                own[t.idx()] = i64::from(self.merged.binary_search(&v).is_ok());
-                continue;
-            }
-            let (l, r) = tree.children(t);
-            let (lo, hi) = (
-                ends[l.idx()].0.min(ends[r.idx()].0),
-                ends[l.idx()].1.max(ends[r.idx()].1),
-            );
-            ends[t.idx()] = (lo, hi);
-            own[t.idx()] = own[l.idx()] + own[r.idx()];
-            let (glo, ghi) = self.range[self.over(lo, hi).idx()];
-            finished[t.idx()] = self.held_before(ghi) - self.held_before(glo) == own[t.idx()];
-        }
-        tree.bottomup()
-            .filter(|&t| finished[t.idx()] && !tree.node(t).is_leaf())
-            .collect()
+        let summed = self.merged.iter().filter(|&&v| self.summable(v)).count();
+        (summed > 0).then_some(summed == self.merged.len())
     }
 
-    /// Both operands on `scope`: one with a summed-out level copied there
-    /// (`Engine::embed_over`, which places marginal levels), the other
-    /// moved. Refused, each comes back on the
-    /// scope it was left on.
-    fn place_both(
+    /// A leaf of one operand inside a region of the other, which the
+    /// conjunction refuses.
+    pub(super) fn leaf_in_region(a: &Tdd, b: &Tdd) -> Option<VarId> {
+        let in_region = |f: &Tdd, g: &Tdd| {
+            g.vtree()
+                .leaf_bottomup()
+                .map(|(_, v)| v)
+                .find(|&v| f.vtree().region_of(v).is_some())
+        };
+        in_region(a, b).or_else(|| in_region(b, a))
+    }
+
+    /// `f` on the weighted home: moved there, on the same projection, from
+    /// the unweighted one (`Engine::transport`, which for one shape costs
+    /// its vtree's nodes, not its pairs).
+    fn weighed(&self, backend: &TddBackend, f: Tdd) -> Result<Tdd, Box<(CompileError, Tdd)>> {
+        if f.weights().is_some() {
+            return Ok(f);
+        }
+        match backend.engine.transport(f, &self.home, |v| v, 0) {
+            Ok((g, _)) => Ok(g),
+            Err(refused) => match refused.error {
+                TransportError::Operation(e) => Err(Box::new((e.into(), refused.tdd.into_owned()))),
+                other => unreachable!("the weighted home is a copy of the home: {other}"),
+            },
+        }
+    }
+
+    /// Both operands on the weighted home ([`SumOut::weighed`]); refused,
+    /// each comes back on its own scope.
+    fn weighed_both(
         &self,
         backend: &TddBackend,
-        (fa, first): (Formula, Option<&[VarId]>),
-        (fb, second): (Formula, Option<&[VarId]>),
-        scope: &VtreeScope,
-    ) -> Result<(Tdd, Tdd), Refused> {
-        // The weighted operand first: a copy refused moves nothing.
-        let swapped = !fa.0.has_marginal_level() && fb.0.has_marginal_level();
-        let (fa, fb, first, second) = if swapped {
-            (fb, fa, second, first)
-        } else {
-            (fa, fb, first, second)
-        };
-        let place =
-            |f: Formula, map: Option<&[VarId]>| -> Result<Formula, Box<(CompileError, Formula)>> {
-                let (t, own) = f;
-                if !t.has_marginal_level() {
-                    return backend
-                        .embed_moving(t, &own, scope, map)
-                        .map(|g| (g, scope.clone()))
-                        .map_err(|refused| {
-                            let (e, t) = *refused;
-                            Box::new((e, (t, own)))
-                        });
-                }
-                if own.same(scope) {
-                    return Ok((t, own));
-                }
-                let map: Cow<[VarId]> = match map {
-                    Some(m) => Cow::Borrowed(m),
-                    None => match TddBackend::scope_map(&own, scope) {
-                        Ok(m) => Cow::Owned(m),
-                        Err(e) => return Err(Box::new((e, (t, own)))),
-                    },
-                };
-                match backend
-                    .engine
-                    .embed_over(&t, scope.vtree(), |v| map[v.0 as usize - 1])
-                {
-                    Ok((g, _)) => Ok((g, scope.clone())),
-                    Err(e) => Err(Box::new((e.into(), (t, own)))),
-                }
-            };
-        let unswap = |x: Formula, y: Formula| if swapped { (y, x) } else { (x, y) };
-        let fa = match place(fa, first) {
-            Ok(f) => f,
-            Err(refused) => {
-                let (e, fa) = *refused;
-                let (fa, fb) = unswap(fa, fb);
-                return Err(Box::new((e, fa.into(), fb.into())));
+        (a, scope_a): Formula,
+        (b, scope_b): Formula,
+    ) -> Result<(Formula, Formula), Refused> {
+        let a = match self.weighed(backend, a) {
+            Ok(a) => a,
+            Err(r) => {
+                let (e, a) = *r;
+                return Err(Box::new((e, (a, scope_a).into(), (b, scope_b).into())));
             }
         };
-        match place(fb, second) {
-            Ok(fb) => {
-                let (fa, fb) = unswap(fa, fb);
-                Ok((fa.0, fb.0))
+        let b = match self.weighed(backend, b) {
+            Ok(b) => b,
+            Err(r) => {
+                let (e, b) = *r;
+                return Err(Box::new((e, (a, scope_a).into(), (b, scope_b).into())));
             }
-            Err(refused) => {
-                let (e, fb) = *refused;
-                let (fa, fb) = unswap(fa, fb);
-                Err(Box::new((e, fa.into(), fb.into())))
-            }
-        }
+        };
+        Ok(((a, scope_a), (b, scope_b)))
     }
 
-    /// The walk's `and_onto` where an operand has a summed-out level; refused
-    /// after the placements, both come back on `scope`.
-    pub(super) fn and_onto(
+    /// The walk's join where an operand carries weights, both on the
+    /// weighted home ([`SumOut::weighed`]), each on its own projection.
+    /// Refused, each comes back on its own scope: given back on the join's, it would keep every
+    /// variable of the join from being [`summable`](Self::summable) while
+    /// it waits.
+    pub(super) fn and_restoring(
         &mut self,
         backend: &TddBackend,
-        (fa, first): (Formula, Option<&[VarId]>),
-        (fb, second): (Formula, Option<&[VarId]>),
-        scope: &VtreeScope,
+        fa: Formula,
+        fb: Formula,
     ) -> Result<Tdd, Refused> {
         self.weighted += 1;
-        let (a, b) = self.place_both(backend, (fa, first), (fb, second), scope)?;
+        let ((a, scope_a), (b, scope_b)) = self.weighed_both(backend, fa, fb)?;
         backend.engine.and_restoring(a, b).map_err(|refused| {
             let (f, g) = (refused.f.into_owned(), refused.g.into_owned());
             Box::new((
                 refused.error.into(),
-                (f, scope.clone()).into(),
-                (g, scope.clone()).into(),
+                (f, scope_a).into(),
+                (g, scope_b).into(),
             ))
         })
     }
 
-    /// The conjunction on `scope` with `targets` summed out as it is built
-    /// (`Engine::and_marginalizing`), under the scope's weights; refused,
-    /// both operands come back on `scope` as they were placed.
+    /// The conjunction with the [`summable`](Self::summable) variables
+    /// summed out as it is built (`Engine::and_marginalizing_where`), under
+    /// the facts' weights; each operand read on its own projection;
+    /// refused, each comes back on its own scope, as from
+    /// [`and_restoring`](Self::and_restoring).
     pub(super) fn and_marginalizing(
         &mut self,
         backend: &TddBackend,
-        (fa, first): (Formula, Option<&[VarId]>),
-        (fb, second): (Formula, Option<&[VarId]>),
-        scope: &VtreeScope,
-        targets: &[VtreeIdx],
+        fa: Formula,
+        fb: Formula,
     ) -> Result<Tdd, Refused> {
-        let (a, b) = self.place_both(backend, (fa, first), (fb, second), scope)?;
+        let ((a, scope_a), (b, scope_b)) = self.weighed_both(backend, fa, fb)?;
         self.summing += 1;
-        let targets: Vec<VtreeIdx> = targets
-            .iter()
-            .copied()
-            .filter(|&t| !a.level(t).is_marginal() && !b.level(t).is_marginal())
-            .collect();
         // Borrowed operands are read in place and left as they were, so a
         // refusal hands them back without a copy.
+        let this = &*self;
         backend
             .engine
-            .and_marginalizing(&a, &b, &targets)
-            .map_err(|e| {
-                Box::new((
-                    e.into(),
-                    (a, scope.clone()).into(),
-                    (b, scope.clone()).into(),
-                ))
-            })
+            .and_marginalizing_where(&a, &b, |v| this.summable(v))
+            .map_err(|e| Box::new((e.into(), (a, scope_a).into(), (b, scope_b).into())))
     }
-}
-
-/// The facts' weights `w`, by program variable less one, as the weighted
-/// scopes take them.
-pub(super) fn fact_weights(w: &Probabilities) -> Vec<LiteralWeights<BigRational>> {
-    let rational = |x: f64| BigRational::from_float(x).expect("a weight is finite");
-    (1..w.pos.len())
-        .map(|v| LiteralWeights {
-            negative: rational(w.neg[v]),
-            positive: rational(w.pos[v]),
-        })
-        .collect()
 }

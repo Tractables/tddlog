@@ -22,9 +22,8 @@ use crate::ground::{AtomId, AtomKind, GLit, GroundProgram, RulesByHead};
 /// Returns each atom's formula in the order of `scc` and the number of atom
 /// updates performed.
 ///
-/// One component, one scope: every atom of a cycle sees the same facts, so
-/// nothing inside this fixpoint is embedded. Every negation goes through
-/// `negate`, which counts it.
+/// One component, one scope: every atom of a cycle sees the same facts.
+/// Every negation goes through `negate`, which counts it.
 pub(crate) fn compile_component(
     gp: &GroundProgram,
     by_head: &RulesByHead,

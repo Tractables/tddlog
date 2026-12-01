@@ -87,7 +87,8 @@ const MEMO_TOTAL_PAIRS: usize = 1 << 23;
 /// ([`TddBackend::transport`], which checks the shapes) replaces the loop.
 /// Facts are numbered in the order of the vtree's leaves
 /// ([`fact_variables`]), and a projection keeps it, so bodies in the same
-/// places of the same shape are the same in local variables. The key
+/// places of the same shape are the same over the places of their
+/// variables in the scope's ascending list, which the slots are. The key
 /// leaves out the shape, so that a lookup that finds nothing does not walk
 /// the scope's vtree: on a compile whose loops repeat little, as
 /// bn_mildew's, that walk cost more than the memo saved. A lookup that
@@ -167,8 +168,13 @@ struct Loop {
     read_due: u64,
 }
 
+/// The slot of each of `held`'s variables, `slots[k]` for `held[k]`.
+fn slot_in<'s>(held: &'s [VarId], slots: &'s [u32]) -> impl Fn(VarId) -> u32 + 's {
+    |v| slots[held.binary_search(&v).expect("a leaf of the scope")]
+}
+
 /// A loop the [`ClauseMemo`] keeps: the loop, its scope, the slot of each
-/// local variable of the scope ([`ClauseKey`]), and the scope's shape
+/// variable of the scope ([`ClauseKey`]), and the scope's shape
 /// ([`scope_shape`]).
 struct Kept {
     f: Tdd,
@@ -284,8 +290,8 @@ struct ClauseKey {
 impl Factoring<'_> {
     /// [`one_by_one`](Self::one_by_one) for bodies of facts alone, copied
     /// from the [`ClauseMemo`] where an earlier loop had the same key on a
-    /// scope of the same shape up to mirrors, each local variable read as
-    /// the one in its slot.
+    /// scope of the same shape up to mirrors, each variable read as the one
+    /// in its slot.
     pub(super) fn clauses_of_facts(
         &mut self,
         bodies: Vec<Vec<GLit>>,
@@ -308,16 +314,21 @@ impl Factoring<'_> {
             let memo = self.memo.borrow();
             let kept = memo.entries.get(&key).map_or(&[][..], Vec::as_slice);
             if !kept.is_empty() {
-                // The local variable of `scope` in each slot.
-                let mut local = vec![VarId(0); slots.len()];
-                for (k, &s) in slots.iter().enumerate() {
-                    local[s as usize] = VarId(k as u32 + 1);
+                let held = scope.vars().expect("a keyed scope is projected");
+                // The variable of `scope` in each slot.
+                let mut in_slot = vec![VarId(0); slots.len()];
+                for (&v, &s) in held.iter().zip(&slots) {
+                    in_slot[s as usize] = v;
                 }
                 let map = |from_slots: &[u32]| -> Vec<VarId> {
-                    from_slots.iter().map(|&s| local[s as usize]).collect()
+                    from_slots.iter().map(|&s| in_slot[s as usize]).collect()
                 };
                 // A loop on a scope of another shape does not transport.
-                let here = scope_shape(scope.vtree(), &slots, &mut self.scratch.borrow_mut().shape);
+                let here = scope_shape(
+                    scope.vtree(),
+                    slot_in(held, &slots),
+                    &mut self.scratch.borrow_mut().shape,
+                );
                 known = Some(here);
                 for kept in kept {
                     if kept.shape != here {
@@ -345,7 +356,12 @@ impl Factoring<'_> {
         let f = self.one_by_one(bodies, pairs, scope, None)?;
         let shape = |slots: &[u32]| {
             known.unwrap_or_else(|| {
-                scope_shape(scope.vtree(), slots, &mut self.scratch.borrow_mut().shape)
+                let held = scope.vars().expect("a keyed scope is projected");
+                scope_shape(
+                    scope.vtree(),
+                    slot_in(held, slots),
+                    &mut self.scratch.borrow_mut().shape,
+                )
             })
         };
         self.memo
@@ -355,7 +371,7 @@ impl Factoring<'_> {
     }
 
     /// The [`ClauseKey`] of bodies of facts alone and rules of pairs on
-    /// `scope`, with the slot of each local variable of `scope`; `None` on
+    /// `scope`, with the slot of each of `scope`'s variables; `None` on
     /// the global scope.
     fn clause_key(
         &self,
@@ -482,10 +498,9 @@ impl Factoring<'_> {
     /// where the product has outgrown its operands, each counted as it
     /// would be on `scope`.
     fn product(&mut self, c: Part, f: Part, scope: &VtreeScope) -> Result<Formula, CompileError> {
-        let bound = 2
-            * (placed_count(self.backend.nodes(&c.0), &c.1, scope)
-                + placed_count(self.backend.nodes(&f.0), &f.1, scope));
-        let mut r = self.backend.and_on(c, f, scope)?;
+        let bound =
+            2 * (self.backend.placed_nodes(&c.0, scope) + self.backend.placed_nodes(&f.0, scope));
+        let mut r = self.backend.and_parts(c, f)?;
         (self.count)(Op::And, 1);
         if self.backend.nodes(&r) > bound {
             self.backend.minimize(&mut r, Reduce::Settled)?;
@@ -556,7 +571,7 @@ impl Factoring<'_> {
         facts: &[tididi::Literal],
         scope: &VtreeScope,
     ) -> Result<Tdd, CompileError> {
-        let mut c = self.placed(part, scope)?;
+        let mut c = self.placed(part)?;
         for &f in facts {
             c = self.backend.and_clause(scope, c, &[f])?;
             (self.count)(Op::And, 1);
@@ -576,7 +591,7 @@ impl Factoring<'_> {
         let (mut r, on) = match acc {
             None => nb.owned(self.backend)?,
             Some(acc) => {
-                let r = self.backend.and_on(acc, nb, scope)?;
+                let r = self.backend.and_parts(acc, nb)?;
                 (self.count)(Op::And, 1);
                 (r, scope.clone())
             }
@@ -619,7 +634,7 @@ impl Factoring<'_> {
         let work = PRODUCT_WORK_PER_PAIR
             .saturating_mul((s_acc + s_a + s_b) as u64)
             .max(PRODUCT_WORK_PER_FORMULA_PAIR.saturating_mul(s_acc as u64));
-        match self.backend.and_within(a, b, scope, work)? {
+        match self.backend.and_within(a, b, work)? {
             Ok(r) => {
                 (self.count)(Op::And, 1);
                 Ok(Ok(((self.watched)(r, self.head)?, scope.clone())))
@@ -657,17 +672,13 @@ impl Factoring<'_> {
         // `acc` is read twice: in place by the first conjunction, then
         // taken by the second.
         let (acc, on) = (Arc::new(acc.0), acc.1);
-        let x = self.backend.and_on(
-            Part(Read::shared(Arc::clone(&acc)), on.clone()),
-            not_a,
-            scope,
-        )?;
+        let x = self
+            .backend
+            .and_parts(Part(Read::shared(Arc::clone(&acc)), on.clone()), not_a)?;
         (self.count)(Op::And, 1);
         let x = (self.watched)(x, self.head)?;
         let not_b = ((self.negate)(self.term, b.0.into())?, b.1);
-        let y = self
-            .backend
-            .and_on(Part(Read::taken(acc), on), not_b, scope)?;
+        let y = self.backend.and_parts(Part(Read::taken(acc), on), not_b)?;
         (self.count)(Op::And, 1);
         let y = (self.watched)(y, self.head)?;
         let not_x = (self.negate)(NegationSource::Disjunction, x.into())?;
@@ -838,7 +849,7 @@ impl Factoring<'_> {
         for (vars, exactly) in &groups {
             let group = self.one_of(scope, &mut vars.clone(), *exactly)?;
             let f = acc.unwrap_or_else(|| self.backend.one(scope));
-            let f = self.backend.and_on((f, scope.clone()), group, scope)?;
+            let f = self.backend.and_parts((f, scope.clone()), group)?;
             (self.count)(Op::And, 1);
             acc = Some((self.watched)(f, self.head)?);
         }
@@ -853,7 +864,9 @@ impl Factoring<'_> {
         // where it stands (pdb30's `td` loop otherwise grows to a thousand
         // times its formula's pairs between contractions).
         // While the formula is true it is `one`'s, read where `one` is built.
-        let settled_nodes = acc.as_ref().map_or(0, |f| self.backend.nodes(&f.0));
+        let settled_nodes = acc
+            .as_ref()
+            .map_or(0, |f| self.backend.placed_nodes(&f.0, scope));
         let at = Loop {
             next: 0,
             acc,
@@ -916,7 +929,7 @@ impl Factoring<'_> {
                 (self.count)(Op::And, std::mem::take(&mut run));
                 let nb = (self.part)(l.negated(), 1, scope)?;
                 let mut f = self.and_term(at.acc.take(), nb, scope)?;
-                at.settled_nodes = placed_count(self.backend.nodes(&f.0), &f.1, scope);
+                at.settled_nodes = self.backend.placed_nodes(&f.0, scope);
                 f.0 = (self.watched)(f.0, self.head)?;
                 let zero = self.backend.is_zero(&f.0);
                 at.acc = Some(f);
@@ -987,7 +1000,7 @@ impl Factoring<'_> {
                         self.or_route(scope, formula, a, b, &fact_lits)?,
                         scope.clone(),
                     );
-                    at.settled_nodes = self.backend.nodes(&acc.0);
+                    at.settled_nodes = self.backend.placed_nodes(&acc.0, scope);
                     acc.0 = (self.watched)(acc.0, self.head)?;
                     acc
                 }
@@ -998,17 +1011,17 @@ impl Factoring<'_> {
                     run += 1;
                     let mut acc = match formula {
                         Some(f) if f.1.same(scope) => f,
-                        Some(f) => (self.placed(f, scope)?, scope.clone()),
+                        Some(f) => (self.placed(f)?, scope.clone()),
                         None => {
                             let one = self.backend.one(scope);
-                            at.settled_nodes = self.backend.nodes(&one);
+                            at.settled_nodes = self.backend.placed_nodes(&one, scope);
                             (one, scope.clone())
                         }
                     };
                     acc.0 = self.backend.and_clause(scope, acc.0, &clause)?;
                     at.exclusive.take_pair(&fact_lits);
                     at.uncontracted += 1;
-                    let grown = self.backend.nodes(&acc.0) > 2 * at.settled_nodes;
+                    let grown = self.backend.placed_nodes(&acc.0, scope) > 2 * at.settled_nodes;
                     // The guard reads the whole formula, which a clause
                     // does not touch outside its spine; it is read where
                     // the contraction has just walked it, and the store
@@ -1026,7 +1039,7 @@ impl Factoring<'_> {
                             .then(|| self.backend.size(&acc.0));
                         self.backend.minimize(&mut acc.0, Reduce::Contract)?;
                         (self.count)(Op::Minimize, 1);
-                        at.settled_nodes = self.backend.nodes(&acc.0);
+                        at.settled_nodes = self.backend.placed_nodes(&acc.0, scope);
                         if let Some(before) = before {
                             let size = self.backend.size(&acc.0);
                             at.every = if size * 10 > before * 9 {
@@ -1061,7 +1074,7 @@ impl Factoring<'_> {
                     };
                     let nb = (c.0.with_cow(|f| (self.negate)(self.term, f))?, c.1);
                     let mut acc = self.and_term(formula, nb.into(), scope)?;
-                    at.settled_nodes = placed_count(self.backend.nodes(&acc.0), &acc.1, scope);
+                    at.settled_nodes = self.backend.placed_nodes(&acc.0, scope);
                     acc.0 = (self.watched)(acc.0, self.head)?;
                     acc
                 }
@@ -1074,7 +1087,7 @@ impl Factoring<'_> {
         }
         (self.count)(Op::And, run);
         let acc = self.formula(at.acc, scope);
-        self.placed(acc, scope)
+        self.placed(acc)
     }
 
     /// The formula `acc`, `one` on `scope` where it is true (`None`).

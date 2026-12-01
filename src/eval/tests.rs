@@ -1,8 +1,7 @@
 use std::cell::Cell;
-use std::sync::Arc;
 
 use tididi::diagram::{ChildPair, NEG_LEAF_IDX, NodeIdx, POS_LEAF_IDX, TddBuilder, TddNodeId};
-use tididi::vtree::{Vtree, VtreeIdx};
+use tididi::vtree::{Home, Vtree, VtreeIdx};
 use tididi::{Engine, Tdd};
 
 use super::*;
@@ -112,7 +111,7 @@ fn complete(b: &mut TddBuilder, eng: &Engine, vtree: &Vtree, t: VtreeIdx) -> Vec
 /// the bits. Returns T too.
 fn table(eng: &Engine, flaw: Flaw) -> (Tdd, VtreeIdx) {
     let text = "vtree 19\nL 0 1\nL 1 2\nI 2 0 1\nL 3 3\nL 4 4\nI 5 3 4\nI 6 2 5\nL 7 5\nL 8 6\nI 9 7 8\nL 10 7\nL 11 8\nI 12 10 11\nL 13 9\nI 14 12 13\nI 15 9 14\nI 16 6 15\nL 17 10\nI 18 16 17\n";
-    let vtree = Arc::new(Vtree::from_text(text).unwrap());
+    let vtree = Home::new(Vtree::from_text(text).unwrap());
     let root = vtree.root();
     let t = vtree.children(root).0;
     let (ta, tb) = vtree.children(t);
@@ -359,7 +358,7 @@ enum Way {
 /// each column is normalized.
 #[test]
 fn a_count_keeps_levels_under_powers_of_two_or_switches_to_counts() {
-    let cube = |vtree: &Arc<Vtree>, vars: std::ops::RangeInclusive<i32>, sign: i32| {
+    let cube = |vtree: &Home, vars: std::ops::RangeInclusive<i32>, sign: i32| {
         Tdd::cube(vtree, vars.map(|v| sign * v).collect::<Vec<_>>()).unwrap()
     };
     // Variables 1 to `k` weighing `p(v)` positive and `1 - p(v)`
@@ -383,7 +382,7 @@ fn a_count_keeps_levels_under_powers_of_two_or_switches_to_counts() {
     // as the cube; at p = 1e-16 the root's children themselves span
     // more.
     let n = 80;
-    let v83 = Arc::new(Vtree::balanced(n as u32 + 3));
+    let v83 = Home::new(Vtree::balanced(n as u32 + 3));
     let clause = Tdd::clause(&v83, [n + 1, -(n + 2), n + 3]).unwrap();
     let one = tididi::and(cube(&v83, 1..=n, 1), clause.clone()).unwrap();
     let both = tididi::and(
@@ -401,7 +400,7 @@ fn a_count_keeps_levels_under_powers_of_two_or_switches_to_counts() {
     // their extremes' products 2 392, but the root's one node takes
     // the products of a cube and a negation only, near 2^-1196, and is
     // exact as computed.
-    let v80 = Arc::new(Vtree::balanced(80));
+    let v80 = Home::new(Vtree::balanced(80));
     let crossed = tididi::or(
         tididi::and(cube(&v80, 1..=40, 1), cube(&v80, 41..=80, -1)).unwrap(),
         tididi::and(cube(&v80, 1..=40, -1), cube(&v80, 41..=80, 1)).unwrap(),
@@ -413,7 +412,7 @@ fn a_count_keeps_levels_under_powers_of_two_or_switches_to_counts() {
     // one at `¬a ∧ b`, and b's counts up span 1 100 bits, but the
     // column's least value meets b's greatest only: a's column is exact
     // as computed.
-    let v120 = Arc::new(Vtree::balanced(120));
+    let v120 = Home::new(Vtree::balanced(120));
     let (a, b, c) = (
         |s| cube(&v120, 1..=30, s),
         |s| cube(&v120, 31..=60, s),
@@ -608,7 +607,7 @@ fn reads<V: Value>(c: &Counted<V>, e: &Tdd, q: &Tdd, w: &Probabilities) -> Vec<O
 /// what the count taken over at once does.
 #[test]
 fn a_count_refused_memory_as_it_is_taken_over_reads_as_before() {
-    let v = Arc::new(Vtree::balanced(23));
+    let v = Home::new(Vtree::balanced(23));
     let cube = |sign: i32| Tdd::cube(&v, (1..=20).map(|x| sign * x).collect::<Vec<_>>()).unwrap();
     let e = tididi::and(
         tididi::or(cube(1), cube(-1)).unwrap(),
@@ -699,7 +698,7 @@ fn centring_every_level_keeps_the_bits() {
     let (table, _) = table(&eng, Flaw::None);
     let table_w = golden_weights(11, |_| 1e-20, 0.37);
     let n = 80u32;
-    let vtree = Arc::new(Vtree::balanced(n + 3));
+    let vtree = Home::new(Vtree::balanced(n + 3));
     let cube = Tdd::cube(&vtree, (1..=n as i32).collect::<Vec<_>>()).unwrap();
     let clause = Tdd::clause(&vtree, [n as i32 + 1, -(n as i32 + 2), n as i32 + 3]).unwrap();
     let cube = tididi::and(cube, clause).unwrap();
@@ -871,7 +870,7 @@ impl Table {
             }
             out
         };
-        let vtree = Arc::new(Vtree::from_text(&split_vtree(6, 6)).unwrap());
+        let vtree = Home::new(Vtree::from_text(&split_vtree(6, 6)).unwrap());
         let root = vtree.root();
         let t = vtree.children(root).0;
         let (ta, tb) = vtree.children(t);

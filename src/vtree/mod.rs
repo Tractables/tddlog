@@ -52,7 +52,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use tididi::Vtree;
-use tididi::vtree::VarId;
+use tididi::vtree::{Home, VarId};
 
 use crate::ground::deps::Deps;
 use crate::ground::shape::{QueriedCubes, reads_facts_alone};
@@ -240,7 +240,7 @@ impl Layout {
     ) -> Self {
         let (vtree, order) = forest.finish(root);
         Layout {
-            vtree: Arc::new(vtree),
+            vtree: home_root(vtree),
             order,
             note,
             estimate,
@@ -252,7 +252,7 @@ impl Layout {
     fn right_linear(order: Vec<AtomId>, note: Option<String>) -> Self {
         let vtree = Vtree::linear_from_order(&variables(&order)).expect("nonempty order");
         Layout {
-            vtree: Arc::new(vtree),
+            vtree: home_root(vtree),
             order,
             note,
             estimate: None,
@@ -263,12 +263,18 @@ impl Layout {
     fn balanced(order: Vec<AtomId>) -> Self {
         let vtree = Vtree::balanced_over(&variables(&order)).expect("nonempty order");
         Layout {
-            vtree: Arc::new(vtree),
+            vtree: home_root(vtree),
             order,
             note: None,
             estimate: None,
         }
     }
+}
+
+/// `vtree` as a home's root: the library indexes a home only before its
+/// vtree is shared, and every scope is a projection of it.
+pub(crate) fn home_root(vtree: Vtree) -> Arc<Vtree> {
+    Arc::clone(&Home::new(vtree))
 }
 
 /// The variables of the facts `order`, `VarId(1)` on, and one where it is

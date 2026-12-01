@@ -547,15 +547,9 @@ impl<'a> Links<'a> {
         }))
     }
 
-    /// The `i`th link as observed, on `scope`.
-    fn on(
-        &self,
-        backend: &TddBackend,
-        compiled: &Compiled,
-        i: usize,
-        scope: &VtreeScope,
-    ) -> Result<Tdd, CompileError> {
-        backend.embed_ref(&self.held[i], compiled.scope_of(self.cut.links[i].0), scope)
+    /// The `i`th link as observed, a copy.
+    fn on(&self, backend: &TddBackend, i: usize) -> Result<Tdd, CompileError> {
+        backend.copy(&self.held[i])
     }
 
     /// The links that tie the copies `reads`, and those that tie the copies
@@ -654,7 +648,7 @@ fn others_composed(
         let Some(links) = Links::new(backend, compiled, cut, negations)? else {
             return Ok(None);
         };
-        let small = joint(backend, compiled, &links, GROWTH * l)?;
+        let small = joint(backend, &links, GROWTH * l)?;
         let bound = small.unwrap_or(GROWTH * (l + held));
         let Some(composed) = composed_under(backend, compiled, &links, others, bound)? else {
             return Ok(None);
@@ -664,10 +658,7 @@ fn others_composed(
             .map(|(_, f)| backend.size(&f.0))
             .sum::<usize>()
             .saturating_sub(held);
-        if small.is_none()
-            && gain > GROWTH * l
-            && joint(backend, compiled, &links, gain - 1)?.is_some()
-        {
+        if small.is_none() && gain > GROWTH * l && joint(backend, &links, gain - 1)?.is_some() {
             return Ok(None);
         }
         Ok(Some((composed, small.is_none())))
@@ -695,7 +686,7 @@ fn asked_composed(
         let Some(links) = Links::new(backend, compiled, cut, negations)? else {
             return Ok(None);
         };
-        if joint(backend, compiled, &links, bound)?.is_some() {
+        if joint(backend, &links, bound)?.is_some() {
             return Ok(None);
         }
         composed_under(backend, compiled, &links, asked, usize::MAX)
@@ -733,16 +724,7 @@ fn reading(
         let support = match supports.entry((r, compiled.comp_of[r as usize])) {
             Entry::Occupied(known) => known.into_mut(),
             Entry::Vacant(new) => {
-                let scope = compiled.scope_of(r);
-                let mut vars: Vec<VarId> = backend
-                    .engine
-                    .support(f)?
-                    .into_iter()
-                    .map(|local| match scope.vars() {
-                        Some(vars) => vars[local.0 as usize - 1],
-                        None => local,
-                    })
-                    .collect();
+                let mut vars: Vec<VarId> = backend.engine.support(f)?.into_iter().collect();
                 vars.sort_unstable();
                 new.insert(vars)
             }
@@ -782,16 +764,10 @@ fn over(
 /// on the way held fewer pairs and a cut's large joint took longer to
 /// pass the bound (caesar_huge's 1551 links, 287 M units of settling
 /// against 123 M).
-fn joint(
-    backend: &TddBackend,
-    compiled: &Compiled,
-    links: &Links,
-    bound: usize,
-) -> Result<Option<usize>, CompileError> {
-    let scope = over(backend, compiled, links.cut.links.iter().map(|&(l, _)| l))?;
+fn joint(backend: &TddBackend, links: &Links, bound: usize) -> Result<Option<usize>, CompileError> {
     let mut acc: Option<Tdd> = None;
     for i in 0..links.held.len() {
-        let link = links.on(backend, compiled, i, &scope)?;
+        let link = links.on(backend, i)?;
         let next = match acc {
             None => link,
             Some(acc) => backend.and(acc, link)?,
@@ -826,7 +802,7 @@ fn over_scopes<'s>(
 /// group's conjunction holds no more pairs than its links apart, each with
 /// the variables of the copies its links tie; and that scope. The groups
 /// depend on the links alone, so that the readers that read the same
-/// links share them, each embedding them into its own scope.
+/// links share them.
 fn groups(
     backend: &TddBackend,
     compiled: &Compiled,
@@ -840,7 +816,7 @@ fn groups(
     )?;
     let mut out: Vec<(Tdd, usize, Vec<usize>)> = Vec::new();
     for &i in tying {
-        let link = links.on(backend, compiled, i, &scope)?;
+        let link = links.on(backend, i)?;
         let pairs = backend.size(&link);
         if let Some((conj, apart, members)) = out.last_mut() {
             let joined = backend.and(&*conj, &link)?;
@@ -908,10 +884,10 @@ fn composed_under(
         let stored = compiled.formulas[*r as usize]
             .as_ref()
             .expect("a reader has a formula");
-        let mut acc = backend.embed_ref(stored, own, &scope)?;
+        let mut acc = backend.copy(stored)?;
         for (conj, vars) in groups {
-            let conj = backend.embed_ref(conj, from, &scope)?;
-            let mut copies: Vec<VarId> = vars.iter().filter_map(|&v| scope.local_of(v)).collect();
+            let conj = backend.copy(conj)?;
+            let mut copies: Vec<VarId> = vars.iter().copied().filter(|&v| scope.holds(v)).collect();
             copies.sort_unstable();
             acc = backend.engine.and_exists(acc, conj, &copies)?;
             // The bound below reads the size, which counts dead pairs and twins.
@@ -928,8 +904,6 @@ fn composed_under(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use tididi::Vtree;
     use tididi::limits::{LimitConfig, StopAt, StopRules};
 
@@ -940,7 +914,7 @@ mod tests {
     /// own stop is back once settling ends.
     #[test]
     fn work_not_charged_moves_the_run_stop_later() {
-        let tree = Arc::new(Vtree::random(8, 1));
+        let tree = crate::vtree::home_root(Vtree::random(8, 1));
         tree.context().run(|engine| {
             let at = engine.limits().work_units() + 1000;
             let _run = engine.limits().scope(LimitConfig::none().with_stop_rules(
