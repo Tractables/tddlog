@@ -2538,3 +2538,28 @@ fn a_query_phase_is_projected_from_where_it_began() {
     t.evaluation.query_work = 1 << 19;
     assert!(close(t.projected(), 23.0), "{:?}", t.projected());
 }
+
+#[test]
+fn a_tie_counts_a_query_phase_that_lost_a_step_by_its_work() {
+    let mut families = Trial::new(Kind::Families { search: false });
+    families.querying = true;
+    families.target = 1 << 26;
+    families.spent = 120 << 20;
+    families.record(false, Some((718, 722)));
+    // Its share counts the answers too.
+    families.share = 0.989;
+    families.evaluation.query_work = 118 << 20;
+    assert!(!families.near_finished());
+    assert!(families.tie_share() > 0.98);
+    families.lost = 57 << 20;
+    assert!(close(
+        Some(families.tie_share()),
+        118.0 / (118.0 + 4.0 * 57.0)
+    ));
+    let mut program = Trial::new(Kind::Program { fan_in: true });
+    program.target = 1 << 29;
+    program.spent = 1 << 28;
+    program.record(false, Some((80, 100)));
+    assert_eq!(program.tie_share(), program.share);
+    assert!(program.tie_share() > families.tie_share());
+}

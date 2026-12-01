@@ -88,8 +88,8 @@ pub(super) fn earliest(trials: &[Trial]) -> f64 {
 /// target, the doublings it counts past it or `earliest` and its weight
 /// ([`Trial::key`]); then the one of least [`Trial::doubt`]. Targets that
 /// double from the first stay on one grid, so ties are common. Within the
-/// tied trials the one further through its phase ([`Trial::share`]) goes
-/// first, then the first in the candidates' order. On bb_zeroone_w1_w18
+/// tied trials the one further through its phase ([`Trial::tie_share`])
+/// goes first, then the first in the candidates' order. On bb_zeroone_w1_w18
 /// `closed`, lumped at 21% of its compile, and `program:fanin`, projected
 /// at 2^63.3 at 7% of its own, tied at 2^24 units; in order, fanin was
 /// projected near after its turn, led, and answered after a query of 4.6 G
@@ -139,7 +139,7 @@ pub(super) fn next(earliest: f64, trials: &[Trial]) -> Option<usize> {
         None => lumped.clone().next(),
     };
     tied.filter(|&i| !trials[i].lumped || Some(i) == weighed)
-        .min_by(|&i, &j| trials[j].share.total_cmp(&trials[i].share))
+        .min_by(|&i, &j| trials[j].tie_share().total_cmp(&trials[i].tie_share()))
 }
 
 pub(super) struct Trial {
@@ -625,6 +625,31 @@ impl Trial {
             .saturating_add((self.left as u64).saturating_mul(step));
         let target = (self.target.max(1) as f64).log2();
         ((rest as f64).log2() - target).max(PROJECTED_DOUBLINGS)
+    }
+
+    /// How far through its phase it is, for a tie of keys ([`next`]): its
+    /// [`Self::share`] of the steps, or, where [`Self::reach`] counts its
+    /// steps left at the step it lost, the share of the phase's work so
+    /// counted that it has spent. A walk's last joins may be its largest:
+    /// arith_triangle_large's `families:0`, cut with 4 of its walk's 722
+    /// joins left (98.9% of its phase's steps) on a step of 57 M units
+    /// after 118 M of the phase, tied at 2^32 with `program`,
+    /// `program:fanin` and `closed`, at 76% to 80% of their compiles, took
+    /// a turn of 639 M units for one more step, and
+    /// `program:fanin` then finished at 2^29.2 (1.21 times the
+    /// instructions). By work it is at 34%.
+    pub(super) fn tie_share(&self) -> f64 {
+        if self.lost == 0 || !self.querying || self.near_finished() {
+            return self.share;
+        }
+        let (_, step) = self.lost_step();
+        let done = self.spent.saturating_sub(self.began()) as f64;
+        let rest = (self.left as u64).saturating_mul(step) as f64;
+        if done + rest > 0.0 {
+            done / (done + rest)
+        } else {
+            self.share
+        }
     }
 
     /// Whether its last attempt was cut within the last [`NEAR_FINISHED`]
