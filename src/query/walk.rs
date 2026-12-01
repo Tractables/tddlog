@@ -63,7 +63,16 @@
 //! and its walk 3.34 G units with a last join of 256 K and 114 M pairs;
 //! without put-offs the walk takes 0.79 G units, its largest formula
 //! 38 M pairs). Among the other walks of the 87 screened instances that
-//! answer with items put off, no join passed 21 times.
+//! answer with items put off, no join passed 21 times. Such a join is
+//! refused sooner where its pairs in flight pass 3/8 of the units it may
+//! spend: memory follows pairs, and 1b2v's join, stopped at 503 M units,
+//! had 617 M pairs in flight (6.9 GB against the 1.8 GB of the walk that
+//! answers); stopped at half its 503 M, 251 M pairs, it still held 3.5 GB
+//! against main's 2.9 GB peak. The joins of 2rta and 1svy that finish reached 236 M pairs in
+//! 372 M units of 3.2 G allowed and 191 M in 409 M of 605 M: a bound of
+//! `OUTPACE` times the walk's most pairs in flight before them (1.7 M,
+//! 2.2 M) refused both, and their walks again took 3.4 and 2.4 times the
+//! instructions.
 //!
 //! A join also walks every level of the scope it is built on, the union
 //! of its operands', whatever their pairs: a factor of a few pairs joined
@@ -415,7 +424,9 @@ const SMALL_BELOW: usize = 64;
 /// A join of a walk that may start over putting nothing off, unless it
 /// sums out its whole scope, is refused once it has spent `OUTPACE` times what the walk's joins spent
 /// before it, and at least `OUTPACE` times `OUTPACE_FROM`, and the walk
-/// starts over (see the module documentation).
+/// starts over (see the module documentation). Unless a turn cut could stop
+/// it first, such a join is refused sooner once its pairs in flight pass
+/// 3/8 of that allowance: its memory follows its pairs.
 const OUTPACE: u64 = 32;
 const OUTPACE_FROM: u64 = 1 << 22;
 
@@ -2199,6 +2210,15 @@ impl EvidenceWalk {
                     Some(StopAt::WorkUnits(stop)) => at < stop,
                     Some(StopAt::Time(_)) => false,
                 });
+        // The pair rule's slot is free where no turn cut holds it, and where
+        // the turn ends no sooner than the outpace stop, which then stops the
+        // join first (uai_1b2v's refused join).
+        let grown = outpace
+            .filter(|&at| {
+                cap.is_none() && run.after_pairs.is_none() && turn_cut.is_none_or(|end| end >= at)
+            })
+            .and(allowed)
+            .map(|units| units / 8 * 3);
         let sooner = |at: Option<StopAt>| match (at, outpace) {
             (Some(StopAt::WorkUnits(w)), Some(o)) => Some(StopAt::WorkUnits(w.min(o))),
             (None, Some(o)) => Some(StopAt::WorkUnits(o)),
@@ -2265,7 +2285,7 @@ impl EvidenceWalk {
             // 200 M rent, stayed within the floor and was lost at the run's
             // stop at 400 M, a quarter of the run's instructions, before the
             // searched layout answered.
-            None => match turn_cut {
+            None => match turn_cut.filter(|_| grown.is_none()) {
                 Some(end) => {
                     let floor = if rent { 0 } else { floor };
                     let _past = backend.engine.limits().edit(|c| {
@@ -2279,6 +2299,12 @@ impl EvidenceWalk {
                 None if outpace.is_some() => {
                     let _outpaced = backend.engine.limits().edit(|c| {
                         let stop = c.stop_rules();
+                        let stop = match grown {
+                            Some(pairs) => {
+                                stop.with_after_pairs(Some((pairs, StopAt::WorkUnits(0))))
+                            }
+                            None => stop,
+                        };
                         c.with_stop_rules(stop.with_unconditional(sooner(stop.unconditional)))
                     });
                     join(fa, fb)
@@ -2310,13 +2336,15 @@ impl EvidenceWalk {
             Ok(formula) => formula,
             Err(refused)
                 if matches!(refused.0, CompileError::Tdd(OperationError::Stopped))
-                    && outpace.is_some_and(|at| backend.engine.limits().work_units() >= at) =>
+                    && (outpace.is_some_and(|at| backend.engine.limits().work_units() >= at)
+                        || grown.is_some_and(|pairs| cost.flight >= pairs)) =>
             {
                 let (_, fa, fb) = *refused;
                 self.restore_operands(a, b, fa, fb, None, backend)?;
                 return Err(CompileError::Outpaced {
                     work: cost.work,
                     before: self.join_work - cost.work,
+                    flight: cost.flight,
                 });
             }
             Err(refused)
