@@ -15,6 +15,7 @@ use tididi::{Engine, Literal, OperationError, Tdd, Vtree};
 
 use super::CompileError;
 use super::scope::VtreeScope;
+use crate::eval::level_of;
 
 /// A formula and the scope it lives on.
 pub(crate) type Formula = (Tdd, VtreeScope);
@@ -784,10 +785,10 @@ impl TddBackend<'_> {
             }
             let (tl, tr) = vtree.children(t);
             let at = sel.at(vtree, t);
-            let at_x = x.level(t);
+            let at_x = x.level(t)?;
             let width = at_x.nodes().len();
             if (0..width).all(|i| read(at_x, i).is_sorted_by_key(|p| key(&p))) {
-                b.replace_level(self.engine, at, x.level_view(t))?;
+                b.replace_level(self.engine, at, x.level_view(t)?)?;
             } else {
                 for i in 0..width {
                     pairs.clear();
@@ -802,7 +803,7 @@ impl TddBackend<'_> {
             };
             let mut went = Vec::new();
             let (mut next, mut missed) = (0, 0);
-            let at_y = y.level(t);
+            let at_y = y.level(t)?;
             for j in 0..at_y.nodes().len() {
                 pairs.clear();
                 pairs.extend(
@@ -1045,12 +1046,12 @@ impl TddBackend<'_> {
                 }
                 let width = match (
                     v.node(c).is_leaf(),
-                    f.level(t).is_marginal(),
-                    f.level(c).is_marginal(),
+                    level_of(f, t).is_marginal(),
+                    level_of(f, c).is_marginal(),
                 ) {
                     (_, true, _) | (false, _, true) => 1,
-                    (true, false, _) => leaf_labels(f.level(t), side),
-                    (false, false, false) => f.level(c).nodes().len(),
+                    (true, false, _) => leaf_labels(level_of(f, t), side),
+                    (false, false, false) => level_of(f, c).nodes().len(),
                 };
                 carried += between * (width.max(1) - 1);
             }
@@ -1068,7 +1069,7 @@ impl TddBackend<'_> {
     pub(crate) fn implicit_size(&self, f: &Tdd) -> usize {
         f.vtree()
             .internal_bottomup()
-            .filter_map(|(t, _, _)| f.level(t).implicit())
+            .filter_map(|(t, _, _)| level_of(f, t).implicit())
             .map(|d| d.pairs())
             .sum()
     }
@@ -1402,7 +1403,7 @@ mod tests {
                     at => EncodedChildRef::from_raw(at[e.raw() as usize]),
                 };
                 let mut at = Vec::new();
-                let level = f.level(t);
+                let level = level_of(f, t);
                 for i in 0..level.nodes().len() {
                     let mut pairs: Vec<ChildPair> = level
                         .node_pairs(i)
@@ -1451,7 +1452,7 @@ mod tests {
                 [] => e,
                 at => EncodedChildRef::from_raw(at[e.raw() as usize]),
             };
-            let level = f.level(t);
+            let level = level_of(f, t);
             let n = level.nodes().len();
             let mut at = vec![0u32; n];
             for i in (0..n).rev() {
@@ -1481,7 +1482,7 @@ mod tests {
     fn same_levels(a: &Tdd, b: &Tdd) -> bool {
         a.output() == b.output()
             && a.vtree().bottomup().all(|t| {
-                let (la, lb) = (a.level(t), b.level(t));
+                let (la, lb) = (level_of(a, t), level_of(b, t));
                 la.nodes().len() == lb.nodes().len()
                     && (0..la.nodes().len()).all(|i| {
                         let pairs = |l: &tididi::diagram::TddLevel| {

@@ -285,7 +285,7 @@ impl SumOut {
                 continue;
             }
             let (l, r) = own.children(t);
-            if !f.level(t).is_marginal() {
+            if !f.level(t)?.is_marginal() {
                 stack.push(l);
                 stack.push(r);
                 continue;

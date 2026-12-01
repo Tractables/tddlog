@@ -24,8 +24,11 @@ fn pairs_at(
     t: tididi::vtree::VtreeIdx,
 ) -> impl Iterator<Item = (usize, impl Iterator<Item = (u32, u32)> + '_)> + '_ {
     let (l, r) = d.vtree().children(t);
-    let (ld, rd) = (d.level(l).child_decoder(), d.level(r).child_decoder());
-    let level = d.level(t);
+    let (ld, rd) = (
+        level_of(d, l).child_decoder(),
+        level_of(d, r).child_decoder(),
+    );
+    let level = level_of(d, t);
     let slices = level.pair_slices();
     (0..level.nodes().len()).map(move |i| {
         let pairs = match slices {
@@ -396,8 +399,11 @@ impl<V: Value> ConjunctionWalk<'_, V> {
                 break;
             }
             let (l, r) = fv.children(s);
-            let (ld, rd) = (f.level(l).child_decoder(), f.level(r).child_decoder());
-            let mut pairs = f.level(s).node_pairs(v);
+            let (ld, rd) = (
+                level_of(f, l).child_decoder(),
+                level_of(f, r).child_decoder(),
+            );
+            let mut pairs = level_of(f, s).node_pairs(v);
             let Some((p, k)) = pairs.next() else { break };
             if pairs.next().is_some() || !single(k) {
                 break;

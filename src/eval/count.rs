@@ -280,13 +280,13 @@ impl<V: Value> Down<V> {
             .parent()
             .expect("a level spread into has a parent");
         let (l, r) = f.vtree().children(p);
-        let (ld, rd) = (f.level(l).child_decoder(), f.level(r).child_decoder());
+        let (ld, rd) = (f.level(l)?.child_decoder(), f.level(r)?.child_decoder());
         let above = self.exact[p.idx()];
         // An inline value is under no power: a child's column takes terms
         // under one only where its sibling, if marginal, is under none,
         // and no level is scaled here where either child is marginal.
         let uniform = |sibling: VtreeIdx| {
-            !f.level(sibling).child_decoder().is_marginal() || up.exps[sibling.idx()] == 0
+            !level_of(f, sibling).child_decoder().is_marginal() || up.exps[sibling.idx()] == 0
         };
         let movable = above && !ld.is_marginal() && !rd.is_marginal();
         let fails = |range: Range, sibling: VtreeIdx| {
@@ -574,8 +574,8 @@ pub(super) fn spread_pairs<V: Value>(
 ) -> Result<(Vec<V>, Vec<V>, usize), tididi::OperationError> {
     let (l, r) = f.vtree().children(p);
     match (
-        f.level(l).child_decoder().is_marginal(),
-        f.level(r).child_decoder().is_marginal(),
+        f.level(l)?.child_decoder().is_marginal(),
+        f.level(r)?.child_decoder().is_marginal(),
     ) {
         (false, false) => spread_sides::<V, false, false>(f, column, of_l, of_r, p),
         (false, true) => spread_sides::<V, false, true>(f, column, of_l, of_r, p),
@@ -604,7 +604,7 @@ pub(super) fn spread_sides<V: Value, const LV: bool, const RV: bool>(
     let (ld, rd) = (decoder(LV), decoder(RV));
     let beside = |up: &[V]| collected(up.len(), up.iter().map(|&x| [x, V::ZERO]));
     let (mut lc, mut rc) = (beside(of_l)?, beside(of_r)?);
-    let level = f.level(p);
+    let level = f.level(p)?;
     let mut walked = 0;
     // A stored level without coefficients is read as slices of its pairs,
     // any other out of line.
@@ -1192,7 +1192,10 @@ impl<V: Value> Counted<V> {
             &mut self.down.get_mut().views,
         );
         for (k, (t, l, r)) in vtree.internal_bottomup().enumerate().skip(from) {
-            let (ld, rd) = (f.level(l).child_decoder(), f.level(r).child_decoder());
+            let (ld, rd) = (
+                level_of(f, l).child_decoder(),
+                level_of(f, r).child_decoder(),
+            );
             if let View::Untried = views[t.idx()] {
                 views[t.idx()] = match grid_of(f, (t, l, r), self.grid_min) {
                     Some(grid) => {
@@ -1321,12 +1324,15 @@ pub(super) fn level_up<V: Value>(
             routes[Route::planned(kernel).index::<V>()] += grid.pairs();
         }
         View::Untried | View::Pairs => {
-            let (ld, rd) = (f.level(l).child_decoder(), f.level(r).child_decoder());
+            let (ld, rd) = (
+                level_of(f, l).child_decoder(),
+                level_of(f, r).child_decoder(),
+            );
             let mut out = std::mem::take(&mut up[t.idx()]);
             let (lc, rc) = (&up[l.idx()], &up[r.idx()]);
             let value =
                 |p: tididi::diagram::ChildPair| side(lc, ld, p.left) * side(rc, rd, p.right);
-            let (level, mut walked) = (f.level(t), 0);
+            let (level, mut walked) = (level_of(f, t), 0);
             // A stored level without coefficients is read as slices of its
             // pairs, any other out of line.
             match level.pair_slices() {
@@ -1373,10 +1379,16 @@ fn up_node_pairs<V: Value>(
 
 /// The pairs of level `t` of `d`.
 pub(super) fn level_pairs(d: &tididi::Tdd, t: tididi::vtree::VtreeIdx) -> usize {
-    let level = d.level(t);
+    let level = level_of(d, t);
     (0..level.nodes().len())
         .map(|i| level.pair_count_at(i))
         .sum()
+}
+
+#[inline]
+pub(crate) fn level_of(d: &tididi::Tdd, t: tididi::vtree::VtreeIdx) -> &tididi::diagram::TddLevel {
+    d.level(t)
+        .expect("tddlog sets no table regions, so no level is a table")
 }
 
 /// The node of each level of `f` that is true over the level's variables,
@@ -1393,8 +1405,8 @@ pub(super) fn true_nodes(f: &tididi::Tdd) -> Result<Vec<Option<usize>>, tididi::
         let (Some(tl), Some(tr)) = (top[l.idx()], top[r.idx()]) else {
             continue;
         };
-        let (ld, rd) = (f.level(l).child_decoder(), f.level(r).child_decoder());
-        let level = f.level(t);
+        let (ld, rd) = (f.level(l)?.child_decoder(), f.level(r)?.child_decoder());
+        let level = f.level(t)?;
         for i in 0..level.nodes().len() {
             let mut pairs = level.node_pairs(i);
             let Some((p, k)) = pairs.next() else { continue };
@@ -1453,9 +1465,9 @@ pub(super) fn grid_of(
     grid_min: usize,
 ) -> Option<Grid> {
     let (level, ld, rd) = (
-        f.level(t),
-        f.level(l).child_decoder(),
-        f.level(r).child_decoder(),
+        level_of(f, t),
+        level_of(f, l).child_decoder(),
+        level_of(f, r).child_decoder(),
     );
     match level.implicit() {
         Some(d) => (d.pairs() >= grid_min

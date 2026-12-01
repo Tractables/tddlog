@@ -37,7 +37,7 @@ use number::*;
 
 pub(crate) use conjunction::{Shape, conjunction_count};
 pub use count::{Counted, Routes, count};
-pub(crate) use count::{Counts, count_exact, spans};
+pub(crate) use count::{Counts, count_exact, level_of, spans};
 pub(crate) use number::single;
 pub use number::{Count, Range, Scaled, Value};
 pub use weights::{Probabilities, Weighing};

@@ -290,11 +290,11 @@ fn a_level_off_the_grid_is_not_fitted() {
     for flaw in [Flaw::None, Flaw::Listed, Flaw::Moved, Flaw::Short] {
         let (f, t) = table(&eng, flaw);
         let (l, r) = f.vtree().children(t);
-        assert_eq!(f.level(t).implicit().is_some(), flaw == Flaw::None);
+        assert_eq!(level_of(&f, t).implicit().is_some(), flaw == Flaw::None);
         let fit = grid::Grid::fit(
-            f.level(t),
-            f.level(l).child_decoder(),
-            f.level(r).child_decoder(),
+            level_of(&f, t),
+            level_of(&f, l).child_decoder(),
+            level_of(&f, r).child_decoder(),
             0,
         );
         assert_eq!(fit.is_some(), flaw == Flaw::Listed);
@@ -303,9 +303,9 @@ fn a_level_off_the_grid_is_not_fitted() {
             matches!(flaw, Flaw::None | Flaw::Listed)
         );
         let fit = grid::Grid::fit(
-            f.level(t),
-            f.level(l).child_decoder(),
-            f.level(r).child_decoder(),
+            level_of(&f, t),
+            level_of(&f, l).child_decoder(),
+            level_of(&f, r).child_decoder(),
             129,
         );
         assert!(fit.is_none(), "fewer pairs than asked for");
