@@ -120,7 +120,7 @@ dependencies = [
 [[package]]
 name = "tididi"
 version = "0.2.0"
-source = "git+https://github.com/Tractables/tididi?rev=b50bc7e2956a91ee09342f35389b5d7aa497ec2d#b50bc7e2956a91ee09342f35389b5d7aa497ec2d"
+source = "git+https://github.com/Tractables/tididi?rev=1ddf7909c55aa50041048f493566b445874ec249#1ddf7909c55aa50041048f493566b445874ec249"
 dependencies = [
  "itoa",
  "num-bigint",

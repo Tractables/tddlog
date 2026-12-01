@@ -767,9 +767,17 @@ impl TddBackend<'_> {
         // `to[t][j]` is where node `j` of level `t` of `y` went; `x`'s
         // nodes keep their places.
         let mut to: Vec<Vec<u32>> = vec![Vec::new(); vtree.num_nodes()];
-        // A node's pairs are read as a slice: a stored level's own, an
-        // implicit one's generated into `buf`.
-        let (mut pairs, mut buf) = (Vec::new(), Vec::new());
+        // Every coefficient is one: no level of a formula is summed out.
+        fn read(
+            level: &tididi::diagram::TddLevel,
+            i: usize,
+        ) -> impl Iterator<Item = ChildPair> + '_ {
+            level.node_pairs(i).map(|(p, k)| {
+                debug_assert!(crate::eval::single(k), "no level is summed out");
+                p
+            })
+        }
+        let mut pairs = Vec::new();
         for t in vtree.bottomup() {
             if vtree.node(t).is_leaf() {
                 continue;
@@ -778,12 +786,12 @@ impl TddBackend<'_> {
             let at = sel.at(vtree, t);
             let at_x = x.level(t);
             let width = at_x.nodes().len();
-            if (0..width).all(|i| at_x.pairs_read(i, &mut buf).is_sorted_by_key(key)) {
+            if (0..width).all(|i| read(at_x, i).is_sorted_by_key(|p| key(&p))) {
                 b.replace_level(self.engine, at, x.level_view(t))?;
             } else {
                 for i in 0..width {
                     pairs.clear();
-                    pairs.extend_from_slice(at_x.pairs_read(i, &mut buf));
+                    pairs.extend(read(at_x, i));
                     pairs.sort_unstable_by_key(key);
                     b.push(self.engine, at, &pairs)?;
                 }
@@ -794,15 +802,18 @@ impl TddBackend<'_> {
             };
             let mut went = Vec::new();
             let (mut next, mut missed) = (0, 0);
-            for (_, node) in y.level(t).internal_inputs_iter() {
+            let at_y = y.level(t);
+            for j in 0..at_y.nodes().len() {
                 pairs.clear();
-                pairs.extend(node.map(|p| ChildPair::new(moved(tl, p.left), moved(tr, p.right))));
+                pairs.extend(
+                    read(at_y, j).map(|p| ChildPair::new(moved(tl, p.left), moved(tr, p.right))),
+                );
                 if !pairs.is_sorted_by_key(key) {
                     pairs.sort_unstable_by_key(key);
                 }
                 let level = b.level(at);
-                let mut found = |from: usize, to: usize| {
-                    (from..to).find(|&i| level.pairs_read(i, &mut buf) == pairs.as_slice())
+                let found = |from: usize, to: usize| {
+                    (from..to).find(|&i| read(level, i).eq(pairs.iter().copied()))
                 };
                 let i = match found(next, width) {
                     Some(i) => {
@@ -1291,7 +1302,7 @@ impl RootSelection {
 fn leaf_labels(level: &tididi::diagram::TddLevel, side: usize) -> usize {
     let mut bits = 0u8;
     for i in 0..level.nodes().len() {
-        for p in level.pairs_iter_of_idx(i) {
+        for (p, _) in level.node_pairs(i) {
             let c = if side == 0 { p.left } else { p.right };
             bits |= 1 << c.raw().min(7);
         }
@@ -1391,8 +1402,11 @@ mod tests {
                     at => EncodedChildRef::from_raw(at[e.raw() as usize]),
                 };
                 let mut at = Vec::new();
-                for (_, node) in f.level(t).internal_inputs_iter() {
-                    let mut pairs: Vec<ChildPair> = node
+                let level = f.level(t);
+                for i in 0..level.nodes().len() {
+                    let mut pairs: Vec<ChildPair> = level
+                        .node_pairs(i)
+                        .map(|(p, _)| p)
                         .map(|p| ChildPair::new(moved(tl, p.left), moved(tr, p.right)))
                         .collect();
                     pairs.sort_unstable_by_key(|p| (p.left.raw(), p.right.raw()));
@@ -1438,11 +1452,12 @@ mod tests {
                 at => EncodedChildRef::from_raw(at[e.raw() as usize]),
             };
             let level = f.level(t);
-            let n = level.internal_inputs_iter().count();
+            let n = level.nodes().len();
             let mut at = vec![0u32; n];
             for i in (0..n).rev() {
                 let pairs: Vec<ChildPair> = level
-                    .pairs_iter_of_idx(i)
+                    .node_pairs(i)
+                    .map(|(p, _)| p)
                     .map(|p| ChildPair::new(moved(tl, p.left), moved(tr, p.right)))
                     .collect();
                 at[i] = b.push(engine, t, &pairs).unwrap().0;
@@ -1467,10 +1482,15 @@ mod tests {
         a.output() == b.output()
             && a.vtree().bottomup().all(|t| {
                 let (la, lb) = (a.level(t), b.level(t));
-                la.internal_inputs_iter().count() == lb.internal_inputs_iter().count()
-                    && la
-                        .internal_inputs_iter()
-                        .all(|(i, _)| la.pairs_iter_of_idx(i).eq(lb.pairs_iter_of_idx(i)))
+                la.nodes().len() == lb.nodes().len()
+                    && (0..la.nodes().len()).all(|i| {
+                        let pairs = |l: &tididi::diagram::TddLevel| {
+                            l.node_pairs(i)
+                                .map(|(p, k)| (p, k.to_u128()))
+                                .collect::<Vec<_>>()
+                        };
+                        pairs(la) == pairs(lb)
+                    })
             })
     }
 

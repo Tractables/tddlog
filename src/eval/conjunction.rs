@@ -17,17 +17,20 @@ fn node(c: tididi::diagram::ChildRef) -> usize {
 
 /// A level's nodes, each with its pairs as the slots of their children,
 /// read from the level as they are walked, not decoded into vectors
-/// per level first.
+/// per level first. No level is summed out, so no pair has a coefficient
+/// above one.
 fn pairs_at(
     d: &tididi::Tdd,
     t: tididi::vtree::VtreeIdx,
 ) -> impl Iterator<Item = (usize, impl Iterator<Item = (u32, u32)> + '_)> + '_ {
     let (l, r) = d.vtree().children(t);
     let (ld, rd) = (d.level(l).child_decoder(), d.level(r).child_decoder());
-    d.level(t).internal_inputs_iter().map(move |(i, ps)| {
+    let level = d.level(t);
+    (0..level.nodes().len()).map(move |i| {
         (
             i,
-            ps.map(move |p| {
+            level.node_pairs(i).map(move |(p, k)| {
+                debug_assert!(single(k), "no level is summed out");
                 (
                     node(ld.child(p.left)) as u32,
                     node(rd.child(p.right)) as u32,
@@ -365,9 +368,9 @@ impl<V: Value> ConjunctionWalk<'_, V> {
             }
             let (l, r) = fv.children(s);
             let (ld, rd) = (f.level(l).child_decoder(), f.level(r).child_decoder());
-            let mut pairs = f.level(s).pairs_iter_of_idx(v);
-            let Some(p) = pairs.next() else { break };
-            if pairs.next().is_some() {
+            let mut pairs = f.level(s).node_pairs(v);
+            let Some((p, k)) = pairs.next() else { break };
+            if pairs.next().is_some() || !single(k) {
                 break;
             }
             match (ld.child(p.left), rd.child(p.right)) {

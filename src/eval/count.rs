@@ -606,30 +606,22 @@ pub(super) fn spread_sides<V: Value, const LV: bool, const RV: bool>(
     let (mut lc, mut rc) = (beside(of_l)?, beside(of_r)?);
     let level = f.level(p);
     let mut walked = 0;
-    // A stored level's nodes are read as slices of its pairs, in a loop
-    // apart from an implicit level's generated ones.
-    match level.stored() {
-        Some(stored) => {
-            for (i, node) in stored.nodes().iter().enumerate() {
-                let context = column[i];
-                if context.is_zero() {
-                    continue;
-                }
-                let pairs = stored.of(node);
-                walked += pairs.len();
-                for &pair in pairs {
-                    spread_pair(ld, rd, &mut lc, &mut rc, context, pair);
-                }
-            }
+    // A pair of coefficient `k` spreads `k` times its context; the loop
+    // without coefficients is apart, so that no other pair multiplies.
+    let counted = has_copies(f);
+    for (i, &context) in column.iter().enumerate().take(level.nodes().len()) {
+        if context.is_zero() {
+            continue;
         }
-        None => {
-            for (i, pairs) in level.internal_inputs_iter() {
-                let context = column[i];
-                if context.is_zero() {
-                    continue;
-                }
-                walked += pairs.len();
-                pairs.for_each(|pair| spread_pair(ld, rd, &mut lc, &mut rc, context, pair));
+        if counted {
+            for (pair, k) in level.node_pairs(i) {
+                walked += 1;
+                spread_pair(ld, rd, &mut lc, &mut rc, context * copies(k), pair);
+            }
+        } else {
+            for (pair, _) in level.node_pairs(i) {
+                walked += 1;
+                spread_pair(ld, rd, &mut lc, &mut rc, context, pair);
             }
         }
     }
@@ -1306,21 +1298,17 @@ pub(super) fn level_up<V: Value>(
             let value =
                 |p: tididi::diagram::ChildPair| side(lc, ld, p.left) * side(rc, rd, p.right);
             let (level, mut walked) = (f.level(t), 0);
-            // A stored level's nodes are read as slices of its pairs, in a
-            // loop apart from an implicit level's generated ones.
-            match level.stored() {
-                Some(stored) => {
-                    for (i, node) in stored.nodes().iter().enumerate() {
-                        let pairs = stored.of(node);
-                        walked += pairs.len();
-                        out[i] = pairs.iter().map(|&p| value(p)).sum();
-                    }
+            // A pair of coefficient `k` counts `k` times; the loop without
+            // coefficients is apart, so that no other pair multiplies.
+            if has_copies(f) {
+                for (i, o) in out.iter_mut().enumerate().take(level.nodes().len()) {
+                    walked += level.pair_count_at(i);
+                    *o = level.node_pairs(i).map(|(p, k)| value(p) * copies(k)).sum();
                 }
-                None => {
-                    for (i, pairs) in level.internal_inputs_iter() {
-                        walked += pairs.len();
-                        out[i] = pairs.map(value).sum();
-                    }
+            } else {
+                for (i, o) in out.iter_mut().enumerate().take(level.nodes().len()) {
+                    walked += level.pair_count_at(i);
+                    *o = level.node_pairs(i).map(|(p, _)| value(p)).sum();
                 }
             }
             V::settle_all(&mut out, range);
@@ -1353,9 +1341,11 @@ pub(super) fn true_nodes(f: &tididi::Tdd) -> Result<Vec<Option<usize>>, tididi::
             continue;
         };
         let (ld, rd) = (f.level(l).child_decoder(), f.level(r).child_decoder());
-        for (i, mut pairs) in f.level(t).internal_inputs_iter() {
-            let Some(p) = pairs.next() else { continue };
-            if pairs.next().is_some() {
+        let level = f.level(t);
+        for i in 0..level.nodes().len() {
+            let mut pairs = level.node_pairs(i);
+            let Some((p, k)) = pairs.next() else { continue };
+            if pairs.next().is_some() || !single(k) {
                 continue;
             }
             if matches!(ld.child(p.left), ChildRef::Node(n) if n.idx() == tl)
@@ -1418,6 +1408,8 @@ pub(super) fn grid_of(
         Some(d) => (d.pairs() >= grid_min
             && !(level.is_marginal() || ld.is_marginal() || rd.is_marginal()))
         .then(|| Grid::implicit(d)),
+        // The grid's kernels weigh each pair once.
+        None if has_copies(f) => None,
         None => Grid::fit(level, ld, rd, grid_min),
     }
 }

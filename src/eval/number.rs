@@ -651,3 +651,30 @@ pub(super) fn scale(m: f64, k: i64) -> f64 {
         _ => f64::INFINITY,
     }
 }
+
+/// Whether a pair's coefficient is one: its node denotes the pair once.
+#[inline]
+pub(crate) fn single(k: tididi::diagram::Coefficient<'_>) -> bool {
+    k.to_u128() == Some(1)
+}
+
+/// A pair's coefficient as a value: the copies of the pair its node
+/// denotes. A count of a counted home's diagram weighs each pair by it.
+pub(super) fn copies<V: Value>(k: tididi::diagram::Coefficient<'_>) -> V {
+    match k.to_u128() {
+        Some(k) => V::from_f64(k as f64),
+        None => {
+            let k = k.to_biguint();
+            let shift = k.bits() - 64;
+            let top = (&k >> shift).to_u64_digits()[0];
+            V::from_f64(top as f64).shifted(shift as i64)
+        }
+    }
+}
+
+/// Whether a diagram has a pair of coefficient above one: one only a
+/// counted home's sum-outs leave.
+#[inline]
+pub(crate) fn has_copies(f: &tididi::Tdd) -> bool {
+    f.pair_copies() != f.pair_count()
+}

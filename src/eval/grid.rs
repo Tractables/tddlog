@@ -420,7 +420,8 @@ impl Grid {
     /// them, and their sides name nodes of its children (`left`, `right`);
     /// `None` otherwise: for an implicit level, which [`Grid::implicit`]
     /// reads off its description, a marginal level or one over a marginal
-    /// child.
+    /// child. It reads each pair once, whatever its coefficient, so a
+    /// diagram with coefficients above one is never fitted ([`grid_of`]).
     ///
     /// The digits come from a few nodes' first pairs; then each node's
     /// pairs are compared with the prediction as words, each pair's two
@@ -436,12 +437,14 @@ impl Grid {
         if level.is_marginal() || left.is_marginal() || right.is_marginal() {
             return None;
         }
-        let stored = level.stored()?;
+        if level.implicit().is_some() {
+            return None;
+        }
         let nodes = level.slot_count();
         if nodes == 0 {
             return None;
         }
-        let first = stored.of_idx(0);
+        let first: Vec<ChildPair> = level.node_pairs(0).map(|(p, _)| p).collect();
         let k = first.len();
         if k == 0 || nodes.saturating_mul(k) < min_pairs {
             return None;
@@ -459,7 +462,7 @@ impl Grid {
             let mut places = Odometer::new(within, (0, 0));
             offsets.iter().all(|&o| places.next() == o)
         });
-        let across = digits(nodes, |i| stored.of_idx(i).first().map(pair))?;
+        let across = digits(nodes, |i| level.node_pairs(i).next().map(|(p, _)| pair(&p)))?;
         if !check_grid_words(level, &across, at, &offsets) {
             return None;
         }
@@ -921,17 +924,20 @@ fn split(dims: Vec<Dim>) -> Vec<Dim> {
     out
 }
 
-/// Whether each pair's two slots, as one word, are `base` plus the
-/// pattern's word at its place; the slots are a structural child's node
-/// indices, the pair's words themselves. One loop with no early exit, which
-/// the compiler runs in vector registers.
-fn same_words(pairs: &[ChildPair], base: u64, pattern: &[u64]) -> bool {
-    let pattern = &pattern[..pairs.len()];
-    let mut diff = 0u64;
-    for i in 0..pairs.len() {
-        diff |= pair_word(&pairs[i]) ^ base.wrapping_add(pattern[i]);
+/// Whether the pairs are as many as the pattern's words and each pair's
+/// two slots, as one word, are `base` plus the pattern's word at its
+/// place; the slots are a structural child's node indices, the pair's
+/// words themselves.
+fn same_words(pairs: impl Iterator<Item = ChildPair>, base: u64, pattern: &[u64]) -> bool {
+    let (mut n, mut diff) = (0, 0u64);
+    for p in pairs {
+        let Some(&at) = pattern.get(n) else {
+            return false;
+        };
+        diff |= pair_word(&p) ^ base.wrapping_add(at);
+        n += 1;
     }
-    diff == 0
+    n == pattern.len() && diff == 0
 }
 
 /// A pair's two slots as one word, the left in the low half.
@@ -1636,9 +1642,9 @@ fn check_grid_words(
     at: (isize, isize),
     offsets: &[(isize, isize)],
 ) -> bool {
-    let Some(stored) = level.stored() else {
+    if level.implicit().is_some() {
         return false;
-    };
+    }
     let low = offsets
         .iter()
         .fold((0, 0), |(l, r), &(a, b)| (l.min(a), r.min(b)));
@@ -1682,13 +1688,12 @@ fn check_grid_words(
     );
     let step = (fast.step.0 as u64).wrapping_add((fast.step.1 as u64) << 32);
     let mut bases = Odometer::new(slow, (at.0 + low.0, at.1 + low.1));
-    let k = offsets.len();
-    for run in stored.nodes().chunks_exact(fast.radix) {
+    let nodes = level.nodes().len();
+    for run in (0..nodes - nodes % fast.radix).step_by(fast.radix) {
         let (bl, br) = bases.next();
         let mut base = word(bl, br);
-        for node in run {
-            let pairs = stored.of(node);
-            if pairs.len() != k || !same_words(pairs, base, &pattern) {
+        for i in run..run + fast.radix {
+            if !same_words(level.node_pairs(i).map(|(p, _)| p), base, &pattern) {
                 return false;
             }
             base = base.wrapping_add(step);
