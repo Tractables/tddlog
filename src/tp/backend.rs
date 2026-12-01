@@ -178,7 +178,10 @@ pub(crate) struct TddBackend<'a> {
     ended_before: Cell<u64>,
     /// What the step cut short at the turn's end would have spent up to
     /// the run's stop ([`TddBackend::cut_short`]).
-    cut_rest: Cell<u64>,
+    cut_rest: Cell<Option<u64>>,
+    /// How far past the turn's end a step stopped at the run's stop ran
+    /// ([`TddBackend::stopped_past_turn`]).
+    past_turn: Cell<u64>,
 }
 
 /// When a minimization between operations runs tididi's full plan, and
@@ -281,7 +284,8 @@ impl<'a> TddBackend<'a> {
             began_at: engine.limits().work_units(),
             ends_before: Cell::new(false),
             ended_before: Cell::new(0),
-            cut_rest: Cell::new(0),
+            cut_rest: Cell::new(None),
+            past_turn: Cell::new(0),
         }
     }
 
@@ -992,6 +996,52 @@ impl TddBackend<'_> {
     pub(crate) fn size(&self, f: &Tdd) -> usize {
         f.pair_count()
     }
+    /// The pairs `f` would hold on `own`, which holds its variables, with a
+    /// level at every node of `own`'s vtree: [`Tdd::embedded_pair_count`]
+    /// with `own`'s projection in place of the home. The or-route's choice
+    /// reads it: [`TddBackend::size`] leaves out the levels `f` passes
+    /// through, the formula's fewer of them than its operands'.
+    pub(crate) fn scope_size(&self, f: &Tdd, own: &VtreeScope) -> usize {
+        let v = f.vtree();
+        let k = v.num_leaves() as usize;
+        if k == 0 {
+            return f.pair_count();
+        }
+        let ov = own.vtree();
+        let mut carried = 0;
+        for (t, l, r) in v.internal_bottomup() {
+            let Some(top) = ov.node_at_home(v.home_node(t)) else {
+                continue;
+            };
+            for (side, c) in [l, r].into_iter().enumerate() {
+                let Some(mut u) = ov.node_at_home(v.home_node(c)) else {
+                    continue;
+                };
+                let mut between = 0;
+                while let Some(p) = ov.node(u).parent() {
+                    if p == top {
+                        break;
+                    }
+                    between += 1;
+                    u = p;
+                }
+                if between == 0 {
+                    continue;
+                }
+                let width = match (
+                    v.node(c).is_leaf(),
+                    f.level(t).is_marginal(),
+                    f.level(c).is_marginal(),
+                ) {
+                    (_, true, _) | (false, _, true) => 1,
+                    (true, false, _) => leaf_labels(f.level(t), side),
+                    (false, false, false) => f.level(c).nodes().len(),
+                };
+                carried += between * (width.max(1) - 1);
+            }
+        }
+        f.pair_count() + own.len().saturating_sub(k) + carried
+    }
     /// The size the compile's search schedule reads for `f`: its pairs as if
     /// it had a level at every node of the home, what the restructuring
     /// search minimizes.
@@ -1104,12 +1154,25 @@ impl TddBackend<'_> {
     /// `rest` units short of the run's stop: the turn is charged, and loses,
     /// what the step would have spent up to that stop.
     pub(crate) fn cut_short(&self, rest: u64) {
-        self.cut_rest.set(rest);
+        self.cut_rest.set(Some(rest));
     }
 
-    /// What [`Self::cut_short`] recorded, 0 where no step was cut short.
-    pub(crate) fn cut_rest(&self) -> u64 {
+    /// What [`Self::cut_short`] recorded, `None` where no step was cut
+    /// short.
+    pub(crate) fn cut_rest(&self) -> Option<u64> {
         self.cut_rest.get()
+    }
+
+    /// Records a step stopped at the run's stop, `past` units after the
+    /// turn's end, as cut there at no charge.
+    pub(crate) fn stopped_past_turn(&self, past: u64) {
+        self.cut_rest.set(Some(0));
+        self.past_turn.set(past);
+    }
+
+    /// What [`Self::stopped_past_turn`] recorded, 0 where it was not called.
+    pub(crate) fn past_turn(&self) -> u64 {
+        self.past_turn.get()
     }
 
     /// The estimate of the step the turn ended before
@@ -1175,6 +1238,20 @@ impl RootSelection {
             .node_at_home(vtree.home_node(t))
             .expect("`onto` holds every variable of `x`")
     }
+}
+
+/// The distinct children the pairs of `level` name on `side` (0 left, 1
+/// right), whose child is a vtree leaf; children from 7 up count as one, as
+/// tididi's own count of a leaf's width does.
+fn leaf_labels(level: &tididi::diagram::TddLevel, side: usize) -> usize {
+    let mut bits = 0u8;
+    for i in 0..level.nodes().len() {
+        for p in level.pairs_iter_of_idx(i) {
+            let c = if side == 0 { p.left } else { p.right };
+            bits |= 1 << c.raw().min(7);
+        }
+    }
+    bits.count_ones() as usize
 }
 
 fn root_selection(

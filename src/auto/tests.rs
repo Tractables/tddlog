@@ -982,6 +982,17 @@ fn a_trial_that_loses_its_bet_at_a_kept_step_takes_its_turns_at_its_level() {
     // whole bet: the trial keeps its target (Roulette's caesar).
     let cut = stopped(w);
     assert_eq!((cut.weight, cut.target), (1, FAMILIES_WEIGHT * first));
+    // Where the turn's end cut it short, it resumes at the other's level,
+    // its target at least twice what it will have spent once it has done
+    // that step again (dog_pedigree).
+    let mut once = with_estimate(laid, 100.0, FAMILIES_WEIGHT, w + 1);
+    (once.target, once.lost, once.cut_once) = (FAMILIES_WEIGHT * first, w, true);
+    once.lose_weight();
+    assert_eq!((once.weight, once.target), (1, first));
+    once.target = FAMILIES_WEIGHT * first;
+    (once.weight, once.lost) = (FAMILIES_WEIGHT, first);
+    once.lose_weight();
+    assert_eq!(once.target, 4 * first);
     assert_eq!(
         cut.key(0.0),
         level.key(0.0) + (FAMILIES_WEIGHT as f64).log2()
@@ -1769,6 +1780,40 @@ fn a_trial_is_projected_from_its_last_doubling() {
 }
 
 #[test]
+fn a_compile_attempt_of_a_few_components_projects_nothing() {
+    let mut t = Trial::new(Kind::Program { fan_in: false });
+    t.target = 1 << 23;
+    t.progress = vec![(1 << 21, 0.5), (1 << 22, 0.9)];
+    assert!(close(t.projected(), 22.25), "{:?}", t.projected());
+    t.lumped = true;
+    assert_eq!(t.projected(), None);
+    assert_eq!(t.ahead(SOONER), super::policy::PROJECTED_DOUBLINGS);
+    // A cut near finished is still projected into its next turn.
+    t.lost = 1;
+    t.progress = vec![(1 << 21, 0.5), (1 << 22, 0.999)];
+    t.share = 0.999;
+    assert!(close(t.projected(), 23.0), "{:?}", t.projected());
+}
+
+#[test]
+fn a_lumped_attempt_paced_far_out_finishes_there() {
+    let d = super::policy::PROJECTED_DOUBLINGS;
+    let mut t = Trial::new(Kind::Program { fan_in: true });
+    t.target = 1 << 22;
+    t.lumped = true;
+    // Paced past the doublings it counts for want of a projection, its
+    // finish stays at its pace; nearer, at those doublings.
+    t.progress = vec![(1 << 21, 0.5), (1 << 22, 0.51)];
+    assert_eq!(t.projected(), None);
+    assert!((t.finish() - (22.0 + 49.0)).abs() < 1e-9, "{}", t.finish());
+    assert_eq!(t.key(SOONER), 22.0 + d);
+    t.progress = vec![(1 << 21, 0.5), (1 << 22, 0.9)];
+    assert_eq!(t.finish(), 22.0 + d);
+    t.lumped = false;
+    assert!((t.finish() - 22.25).abs() < 1e-9, "{}", t.finish());
+}
+
+#[test]
 fn trials_projected_past_their_targets_count_from_the_earliest_finish() {
     // Two trials at a target of 2^30 units, projected to finish at 2^38
     // and 2^39: from their targets each counts the most, as an unprojected
@@ -1879,6 +1924,144 @@ fn a_cut_trial_projects_only_where_the_steps_left_fit_its_turn() {
     assert!(close(Some(t.ahead(SOONER)), 1.25));
     // A first turn alone projects nothing.
     assert_eq!(turns(&[(1 << 31, 55)]).projected(), None);
+}
+
+#[test]
+fn a_trial_cut_at_its_turns_end_keeps_its_projection_once() {
+    // 0.2 of its phase a doubling, at weight 1, with 45 steps left, a step
+    // under way lost: no projection.
+    let mut t = Trial::new(Kind::Program { fan_in: true });
+    for (target, done) in [(1 << 30, 35), (1 << 31, 55)] {
+        t.target = target;
+        t.spent = target;
+        t.record(false, Some((done, 100)));
+    }
+    t.lost = 1 << 31;
+    t.target = 1 << 34;
+    assert_eq!(t.projected(), None);
+    // The turn's end cut that step, which had spent 2^29 units: projected
+    // from its pace, as after a pause at a kept step, since 45 such steps
+    // fit in twice its next turn.
+    t.cut_once = true;
+    t.cut = (1 << 31) - (1 << 29);
+    assert!(close(t.projected(), 33.25), "{:?}", t.projected());
+    assert_eq!(t.ahead(SOONER), 0.0);
+    // 45 steps of 2^30 do not.
+    t.cut = 1 << 30;
+    assert_eq!(t.projected(), None);
+}
+
+#[test]
+fn a_cut_is_once_where_its_step_was_not_lost_before_nor_dwarfs_its_phase() {
+    let mut t = Trial::new(Kind::Families { search: false });
+    t.evaluation.query_work = 9 << 20;
+    // Its query phase kept 1 M units before the step cut, of 8 M.
+    t.record_cut(Some(1 << 20), 8 << 20, 0);
+    assert!(t.cut_once);
+    // No cut, or a step that spent more than 8 times what the phase kept.
+    t.lost = 0;
+    t.record_cut(None, 8 << 20, 0);
+    assert!(!t.cut_once);
+    t.lost = 0;
+    t.record_cut(Some(1 << 20), 9 << 20, 0);
+    assert!(!t.cut_once);
+    // A step stopped at the run's stop, 2 M units past the turn's end, is
+    // measured at the turn's end.
+    t.lost = 0;
+    t.evaluation.query_work = 11 << 20;
+    t.record_cut(Some(0), 10 << 20, 2 << 20);
+    assert!(t.cut_once);
+    t.evaluation.query_work = 9 << 20;
+    // After an attempt that lost a step, a cut is not once.
+    t.lost = 1 << 22;
+    t.record_cut(Some(1 << 20), 8 << 20, 0);
+    assert!(!t.cut_once);
+}
+
+#[test]
+fn a_cut_charge_is_its_query_phases_work() {
+    // zeroone_w2_w25's `families:0`: a compile of 2 M units, then a turn
+    // of 2^28 that keeps 62% of the query phase and is cut on a step of
+    // 2^27, charged 2^28 more up to the run's stop.
+    let mut t = Trial::new(Kind::Families { search: false });
+    (t.target, t.spent) = (1 << 31, 1 << 29);
+    t.evaluation.query_work = (1 << 28) - (2 << 20);
+    t.record_cut(Some(1 << 28), 1 << 27, 0);
+    assert!(t.cut_once);
+    assert_eq!((t.lost, t.cut, t.charged), (3 << 27, 1 << 28, 1 << 28));
+    // Its phase began at 2 M units, not at 2 M plus the charge.
+    assert_eq!(t.began(), 2 << 20);
+    // 38 steps of 2^27 do not fit in twice its turn of 2^31 - 2^29.
+    t.record(true, Some((62, 100)));
+    assert_eq!(t.projected(), None);
+    // One does: 99% in the 7 doublings its work took, not in one.
+    t.record(true, Some((99, 100)));
+    assert!(
+        close(t.projected(), 29.0 + 0.01 * 7.0 / 0.99),
+        "{:?}",
+        t.projected()
+    );
+}
+
+#[test]
+fn a_lost_query_step_counts_to_where_the_steps_left_take_it() {
+    // clinicalTrial1_w8's `program:fanin`: its query phase cut once at 13
+    // of 400 steps on a step of 1.9 M units, charged 1.1 M more, its target
+    // raised to 2^25 with 6.3 M spent.
+    let mut t = Trial::new(Kind::Program { fan_in: true });
+    (t.target, t.spent) = (1 << 22, 6_290_178);
+    t.evaluation.query_work = 2_774_199;
+    t.record(true, Some((0, 400)));
+    t.record_cut(Some(1_064_064), 1_914_439, 0);
+    t.record(true, Some((13, 400)));
+    assert!(t.cut_once);
+    t.target = 1 << 25;
+    assert_eq!(t.projected(), None);
+    // 387 steps of 1.9 M units take it to 2^29.5: 4.5 doublings past its
+    // target, so it waits behind `program`, at 2^26 and projected far.
+    let want = ((6_290_178u64 + 387 * 1_914_439) as f64).log2() - 25.0;
+    assert!((t.ahead(SOONER) - want).abs() < 1e-9, "{}", t.ahead(SOONER));
+    assert!((t.finish() - 25.0 - want).abs() < 1e-9);
+    let mut program = Trial::new(Kind::Program { fan_in: false });
+    program.target = 1 << 26;
+    assert!(t.key(SOONER) > program.key(SOONER));
+    // No more than twice the doublings a trial without a projection counts.
+    t.left = 400_000;
+    assert_eq!(t.ahead(SOONER), 2.0 * PROJECTED_DOUBLINGS);
+    // A few steps left count no fewer than that many.
+    t.left = 2;
+    assert_eq!(t.ahead(SOONER), PROJECTED_DOUBLINGS);
+    // Nor do a compile's components, nor a step near the phase's end.
+    t.left = 387;
+    t.querying = false;
+    assert_eq!(t.unprojected(), PROJECTED_DOUBLINGS);
+    t.querying = true;
+    t.record(true, Some((399, 400)));
+    assert!(t.near_finished());
+    assert_eq!(t.unprojected(), PROJECTED_DOUBLINGS);
+}
+
+#[test]
+fn answers_finished_on_no_work_are_projected_where_the_trial_is() {
+    // The walk finished in the first turn of 2^28 units, and `done` of its
+    // `all` steps were finished at no work before the turn ended.
+    let first_turn = |answering: bool, done: usize, all: usize| {
+        let mut t = Trial::new(Kind::Td);
+        t.target = 1 << 28;
+        t.spent = 1 << 28;
+        t.querying = true;
+        t.answering = answering;
+        t.record(true, Some((done, all)));
+        t
+    };
+    // 105 of 240 answers read off the counted evidence.
+    let mut t = first_turn(true, 105, 240);
+    assert!(close(t.projected(), 28.0), "{:?}", t.projected());
+    t.target = 1 << 29;
+    assert_eq!(t.ahead(SOONER), 0.0);
+    // No answer, or the walk's joins on no work, project nothing.
+    assert_eq!(first_turn(true, 0, 240).projected(), None);
+    assert_eq!(first_turn(false, 105, 359).projected(), None);
 }
 
 #[test]

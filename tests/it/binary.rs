@@ -374,6 +374,22 @@ fn several_readers_of_one_variable() {
         2,
         "f and x are read in binary"
     );
+    // With the rows apart, a batch of the evidence walk is given up, and two
+    // of the operands it puts into its target share almost no variable with
+    // it: joined last, the walk's largest formula is 2.2 M pairs. Joined
+    // third and fourth, the next join made 76 M pairs and the test peaked
+    // at 10.8 GB.
+    let source = net.source(&[(c, 0, true)], &[f, b]);
+    let run = tddlog::solve_ground(
+        common::ground(&source, Rows::Apart, true),
+        &common::options(
+            Strategy::Trial(Kind::Families { search: true }),
+            tddlog::Projection::default(),
+        ),
+    )
+    .unwrap();
+    let largest = run.query_sizes.largest;
+    assert!(largest < 8_000_000, "the walk built {largest} pairs");
 }
 
 #[test]

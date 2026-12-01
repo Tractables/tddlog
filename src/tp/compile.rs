@@ -600,6 +600,64 @@ impl Projected {
 /// variables whose formulas depend on a few (weekend_w30 15% faster).
 const NARROW_FROM: usize = 1024;
 
+/// The components the work of a run has to be spread over, and the share
+/// of the rules it finished the costliest that took half of the work of
+/// those it finished have to hold, for that share to project the rest
+/// ([`Compilation::lumped`]). On circ__bb_addFun_max_w17 `program`'s turn
+/// at 2^29 units was spread over 2.4 components and half spent on 2 of
+/// the 344 it finished, of 2 rules each like the others; `program:fanin`'s
+/// turns from 2^29, a pair of costly components every 615, over 7.4 and
+/// more, and it finishes in its fourth. On pdb320, compiled in three
+/// components, `td`'s turn finished one, which holds all its rules, and
+/// then finishes in its next. Also the components of at least half the
+/// cost of a run's costliest the compile has to have finished for the
+/// share to project it after all: `program`'s 115.8 M at 2^29 was its
+/// second of that size (58.5 M at 2^28), its next 413 M; on
+/// circ__bb_tug_of_war_w16 `program:fanin`'s 0.93 M at 2^22 was its fourth
+/// (0.48, 0.63 and 0.78 M before it), its turns of 2^22 and 2^23 a pair and
+/// a triple of such components among a hundred cheap ones, and, projected
+/// without them, `program` took two turns more before fanin finished
+/// (1.18 times the instructions).
+const LUMPED: usize = 4;
+
+/// [`Compilation::lumped`] of a run's work and its components' (work,
+/// and rules where it finished them), with `costliest` the work of the
+/// [`LUMPED`] costliest components the compile finished, this run's
+/// included, the costliest first.
+fn lumped(last_run: &(u64, Vec<(u64, Option<usize>)>), costliest: &[u64]) -> bool {
+    let (all, parts) = last_run;
+    let squares: f64 = parts.iter().map(|&(w, _)| (w as f64) * (w as f64)).sum();
+    if (*all as f64) * (*all as f64) >= LUMPED as f64 * squares {
+        return false;
+    }
+    let mut done: Vec<(u64, usize)> = parts.iter().filter_map(|&(w, r)| Some((w, r?))).collect();
+    let work: u64 = done.iter().map(|&(w, _)| w).sum();
+    let finished: usize = done.iter().map(|&(_, r)| r).sum();
+    done.sort_unstable_by_key(|&(w, _)| std::cmp::Reverse(w));
+    let Some(&(first, _)) = done.first() else {
+        return false;
+    };
+    let (mut half, mut rules) = (0u64, 0usize);
+    for (w, r) in done {
+        if half.saturating_mul(2) >= work {
+            break;
+        }
+        half += w;
+        rules += r;
+    }
+    let seen = costliest.len() == LUMPED && costliest[LUMPED - 1].saturating_mul(2) >= first;
+    finished > 0 && rules.saturating_mul(LUMPED) < finished && !seen
+}
+
+/// Puts the components a run finished among the [`LUMPED`] costliest.
+fn keep_costliest(costliest: &mut Vec<u64>, parts: &[(u64, Option<usize>)]) {
+    for &(w, _) in parts.iter().filter(|p| p.1.is_some()) {
+        let at = costliest.partition_point(|&c| c >= w);
+        costliest.insert(at, w);
+        costliest.truncate(LUMPED);
+    }
+}
+
 /// Compile the whole program in one last run: `Compilation::new`, one
 /// [`Compilation::run`], `Compilation::finish`; the tests' compile of a
 /// program on a vtree of their own.
@@ -671,6 +729,13 @@ pub(crate) struct Compilation {
     projected: Option<Projected>,
     /// The first component not finished.
     next: usize,
+    /// The work of the last run, and the work of each component it took
+    /// part in with its rules where it finished it ([`Self::lumped`]).
+    last_run: (u64, Vec<(u64, Option<usize>)>),
+    /// The work of the [`LUMPED`] costliest components finished, the
+    /// costliest first, each by the run that finished it
+    /// ([`Self::lumped`]).
+    costliest: Vec<u64>,
     fixpoint: Fixpoint,
     scratch: std::cell::RefCell<Scratch>,
     memo: std::cell::RefCell<ClauseMemo>,
@@ -908,6 +973,8 @@ impl Compilation {
             scopes,
             projected,
             next: 0,
+            last_run: (0, Vec::new()),
+            costliest: Vec::new(),
             fixpoint,
             scratch: std::cell::RefCell::new(Scratch::new(num_vars, n)),
             memo: std::cell::RefCell::new(ClauseMemo::default()),
@@ -995,6 +1062,19 @@ impl Compilation {
         )
     }
 
+    /// Whether the last run's work went to fewer components than
+    /// [`LUMPED`], counted as the square of the work over the sum of the
+    /// squares of each component's, and half of the work of those it
+    /// finished to some of them, the costliest first, that hold under a
+    /// [`LUMPED`]th of their rules: the share of rules finished in the run
+    /// then measures the cheap components beside them, and not the next
+    /// one that costs as much. Not where the compile has finished
+    /// [`LUMPED`] components of at least half the cost of the run's
+    /// costliest, this run's included: the share then measures those too.
+    pub(crate) fn lumped(&self) -> bool {
+        lumped(&self.last_run, &self.costliest)
+    }
+
     /// The round a cyclic component under way is at, `None` between
     /// components.
     pub(crate) fn rounds(&self) -> Option<usize> {
@@ -1036,6 +1116,10 @@ impl Compilation {
         let work = backend.work_units();
         let holds = self.memo.get_mut().holds();
         self.reach = None;
+        // The component under way and the work at its start in this run, and
+        // the work and rules of each component the run finished.
+        let mut from = (usize::MAX, 0);
+        let mut parts = Vec::new();
         let result = (|| {
             // The component the guard last put back, and how often.
             let mut guarded = (usize::MAX, 0);
@@ -1044,6 +1128,9 @@ impl Compilation {
             // live formulas together.
             let mut factor = GUARD;
             while self.next < self.sccs.len() {
+                if from.0 != self.next {
+                    from = (self.next, backend.work_units());
+                }
                 backend.kept();
                 backend.pause()?;
                 if let Some(p) = self.projected.as_mut()
@@ -1099,6 +1186,10 @@ impl Compilation {
                     r => r?,
                 };
                 if finished {
+                    parts.push((
+                        backend.work_units() - from.1,
+                        Some(self.rules_before[self.next + 1] - self.rules_before[self.next]),
+                    ));
                     if let Some(t) = self.trace.as_mut() {
                         t.finish(*self.counts.borrow(), backend.work_units());
                     }
@@ -1118,6 +1209,11 @@ impl Compilation {
         if result.is_err() && self.next < self.sccs.len() && self.fixpoint.worklist.is_none() {
             self.reset(self.next);
         }
+        if from.0 == self.next {
+            parts.push((backend.work_units() - from.1, None));
+        }
+        keep_costliest(&mut self.costliest, &parts);
+        self.last_run = (backend.work_units() - work, parts);
         self.spent = result.is_err() && last;
         // A run keeps only the loop it stopped in: one held by an earlier
         // run and not taken by this one is not where it stopped

@@ -95,9 +95,15 @@
 //! target does not decide the factors, each of them put into the target
 //! grows it, the chain the balanced tree avoids. Past the cap the batch
 //! is given up: what its joins still to come would have read goes
-//! into the target one at a time, in the order the factors were put off,
-//! which keeps the factors of one node together, and what they make is
-//! what their product with the target would have been. The cap reads the
+//! into the target one at a time, and what they make is what their
+//! product with the target would have been. Where the walk sums nothing
+//! out, the chain takes the operands small beside the target first, by
+//! pairs per variable, then the others, and those that share few
+//! variables with the target last (`chain_order`): joined while the chain is the target's size, a
+//! small operand costs little, and one apart from the target multiplies
+//! the chain. Where the walk sums out, it takes them in the order the batch's joins read
+//! them, which keeps the factors of one node together (see below). The
+//! cap reads the
 //! pairs a conjunction stores in flight, which pass it before the result
 //! would where every level is written out; a result whose levels hold
 //! pairs as their description can finish past the cap, and gives its batch
@@ -264,6 +270,19 @@ const SETTLE_GROWTH: usize = 16;
 const DEFER_FROM: usize = 40_000;
 const DEFER_GROWTH: u64 = 4;
 
+/// A given-up batch's operand of which fewer than 1/APART_BELOW of the
+/// variables are its target's joins the target after the others
+/// ([`chain_order`]). Between the 1/16 that two of
+/// several_readers_of_one_variable's operands share and the 1/8 that the
+/// one sharing least does of noisyor240_360's.
+const APART_BELOW: usize = 10;
+
+/// A given-up batch's operand with at most 1/SMALL_BELOW of its target's
+/// pairs joins the target before the others ([`chain_order`]). Under
+/// the 1/112 of noisyor240_360's largest operand and over the 1/29 of
+/// several_readers_of_one_variable's smallest.
+const SMALL_BELOW: usize = 64;
+
 /// The most variables the factors a node conjoins among themselves may hold
 /// for their joins to share the scope over all of them (see
 /// [`EvidenceWalk::shared_scope`]).
@@ -405,6 +424,58 @@ fn top_chain(tree: &tididi::Vtree) -> (Vec<bool>, bool) {
         n = rest;
     }
     (chain, false)
+}
+
+/// Where a given-up batch's operand goes in its chain ([`chain_order`]),
+/// in a walk that sums nothing out.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    /// With at most 1/[`SMALL_BELOW`] of the target's pairs.
+    Small,
+    Other,
+    /// With fewer than 1/[`APART_BELOW`] of its variables the target's.
+    Apart,
+}
+
+/// An operand's place, pairs and the variables of its scope.
+struct Width {
+    place: Place,
+    pairs: usize,
+    vars: usize,
+}
+
+/// Sorts a given-up batch's `operands`, which go into its target one at a
+/// time: the small ones first, by pairs per variable, fewest first,
+/// keeping the order of ties, then the others, then those apart from the
+/// target, each in their order. `width` is `None` on the global scope,
+/// which goes last. The chain's cost is its intermediates' pairs, and a
+/// small operand joined while the chain is the target's size
+/// costs little; of those, one near a cube of its variables barely grows
+/// the chain and one of many pairs per variable can multiply it
+/// (noisyor240_360 under `--vtree td`: of a 56 000-pair target's 27
+/// operands, 22 at about 2 pairs per variable and four at 4 to 8 that grow
+/// it 3 to 25 times each; in the batch's order the chain took the 22 at
+/// 4.7 M pairs, for 193 M work units against 110 M). An operand apart from
+/// the target is not constrained by it and multiplies the chain until the
+/// operands that tie the two are in (several_readers_of_one_variable with
+/// the rows apart: two sharing 0 of 43 and 3 of 50 variables with a
+/// 4 344-pair target, third and fourth, grew the chain to 1.2 M pairs and
+/// the next join to 76 M). The others keep the batch's order: there, all
+/// by pairs per variable made 148 M pairs, where the widest operand, 16 of
+/// whose 27 variables are the target's, shrinks the chain from 17 M to
+/// 0.25 M; and the operands apart from the target, by pairs per variable,
+/// cost rl_caesar_2000 2.4 times its instructions.
+fn chain_order(operands: &mut [usize], width: impl Fn(usize) -> Option<Width>) {
+    operands.sort_by(|&a, &b| match (width(a), width(b)) {
+        (Some(x), Some(y)) => x.place.cmp(&y.place).then_with(|| {
+            if x.place != Place::Small {
+                return std::cmp::Ordering::Equal;
+            }
+            (x.pairs as u128 * y.vars.max(1) as u128)
+                .cmp(&(y.pairs as u128 * x.vars.max(1) as u128))
+        }),
+        (x, y) => x.is_none().cmp(&y.is_none()),
+    });
 }
 
 /// The union of `x` and `y`, ascending lists of distinct variables, into
@@ -952,11 +1023,11 @@ impl EvidenceWalk {
     }
 
     /// Gives up batch `id`, one of whose joins went past its cap: what the
-    /// batch's joins still to come would have read, the two operands of
-    /// that join first, goes into the batch's target one at a time, in the
-    /// order the joins read it, which is the order the factors were put off
-    /// in, and fills the slot of the join that was to read the batch's
-    /// product with the target. Where that join also read the node's other
+    /// batch's joins still to come would have read goes into the batch's
+    /// target one at a time, in a walk that does not sum out by
+    /// [`chain_order`] and in one that does in the order the joins read
+    /// it, the two operands of that join first, and fills the slot of the
+    /// join that was to read the batch's product with the target. Where that join also read the node's other
     /// items, their product goes into the target first, so that the chain
     /// ends the node's step. The chain's last result is minimized in full
     /// (see the module documentation).
@@ -1002,6 +1073,31 @@ impl EvidenceWalk {
         operands.retain(|slot| !outs.contains(slot));
         if chained {
             operands.sort_by_key(|slot| self.chain_order.get(slot).copied().unwrap_or(usize::MAX));
+        } else if self.sum_out.is_none() {
+            let of_target = self.slots[target]
+                .as_deref()
+                .and_then(|(_, scope)| scope.vars());
+            chain_order(&mut operands, |slot| {
+                let vars = self.slots[slot]
+                    .as_deref()
+                    .and_then(|(_, scope)| scope.vars())?;
+                let shared = of_target.map_or(vars.len(), |t| {
+                    vars.iter().filter(|v| t.binary_search(v).is_ok()).count()
+                });
+                let pairs = self.slot_pairs[slot];
+                let place = if APART_BELOW * shared < vars.len() {
+                    Place::Apart
+                } else if SMALL_BELOW * pairs <= self.slot_pairs[target] {
+                    Place::Small
+                } else {
+                    Place::Other
+                };
+                Some(Width {
+                    place,
+                    pairs,
+                    vars: vars.len(),
+                })
+            });
         }
         let at = self
             .joins
@@ -1549,7 +1645,7 @@ impl EvidenceWalk {
         let run = backend.engine.limits().armed().stop_rules();
         let turn_cut = backend
             .turn_end()
-            .filter(|_| cap.is_none() && !whole && run.after_pairs.is_none());
+            .filter(|_| cap.is_none() && !whole && !last && run.after_pairs.is_none());
         let attempt = match cap {
             Some(outer) => {
                 let _cap = backend.engine.limits().edit(|c| {
@@ -1573,7 +1669,14 @@ impl EvidenceWalk {
             // both, it is stopped there and done again in a later turn
             // (mastermind64_5_8's `families:0`: a root join of 5.1 M and
             // 1.4 M pairs, past its 26 M-pair floor at the turn's end, went
-            // on from 1.26 G units to 2.40 G and was lost there).
+            // on from 1.26 G units to 2.40 G and was lost there). The walk's
+            // last join runs on to the run's stop: a cut leaves the walk
+            // that join to do again from the start, and nothing else.
+            // noisyor240_360's `td`, under an order of a given-up batch's
+            // chain that joins the fewest new variables first, its last join
+            // begun at 160 M units and done alone at 282 M, was
+            // cut at its turn's end at 268 M and did it again after a turn
+            // each of `dynamic:minfill` and `closed`.
             None => match turn_cut {
                 Some(end) => {
                     let _past = backend.engine.limits().edit(|c| {
@@ -1641,12 +1744,26 @@ impl EvidenceWalk {
                 // (pgrid18_17: charged only to the turn's end, `families:0`'s
                 // next target was a doubling short of the join, and `closed`
                 // and `td` took 0.66 G units of turns before it).
-                if turn_cut.is_some()
-                    && matches!(e, CompileError::Tdd(OperationError::Stopped))
+                // The walk's last join stopped at the run's stop, in a turn,
+                // is cut there at no charge, its size measured at the turn's
+                // end as a cut there would measure it (bb_clickGraph_w8's
+                // `program:fanin`: its last join, 0.73 M units at the turn's
+                // end and 1.75 M at the stop against a phase of 0.09 M, was
+                // otherwise too large to keep a projection and waited 2.63
+                // times the instructions).
+                if matches!(e, CompileError::Tdd(OperationError::Stopped))
                     && let Some(StopAt::WorkUnits(stop)) = run.unconditional
-                    && backend.work_units() < stop
                 {
-                    backend.cut_short(stop - backend.work_units());
+                    if turn_cut.is_some() && backend.work_units() < stop {
+                        backend.cut_short(stop - backend.work_units());
+                    } else if last
+                        && let Some(end) = backend.turn_end()
+                        && cap.is_none()
+                        && !whole
+                        && run.after_pairs.is_none()
+                    {
+                        backend.stopped_past_turn(backend.work_units().saturating_sub(end));
+                    }
                 }
                 self.restore_operands(a, b, fa, fb, None, backend)?;
                 return Err(e);
@@ -2098,6 +2215,29 @@ fn reached(at: Option<StopAt>, backend: &TddBackend) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_given_up_chain_takes_its_small_operands_first_and_apart_ones_last() {
+        use Place::{Apart, Other, Small};
+        // Slot: (place, pairs, variables); slot 4 is on the global scope.
+        let widths = [
+            (Small, 496, 86),
+            (Small, 100, 45),
+            (Other, 9000, 20),
+            (Small, 35, 18),
+            (Small, 1, 0),
+            (Other, 200, 90),
+            (Apart, 10, 40),
+            (Apart, 5, 40),
+        ];
+        let width = |s: usize| {
+            let (place, pairs, vars) = widths[s];
+            (s != 4).then_some(Width { place, pairs, vars })
+        };
+        let mut operands = vec![4, 6, 2, 0, 7, 1, 5, 3];
+        chain_order(&mut operands, width);
+        assert_eq!(operands, vec![3, 1, 0, 2, 5, 6, 7, 4]);
+    }
 
     /// Put-off lists are joined in the order they were put off, whichever
     /// is moved into the other.

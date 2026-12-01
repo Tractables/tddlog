@@ -297,3 +297,33 @@ fn a_projected_stop_reads_the_rules_of_the_components_finished() {
         );
     });
 }
+
+/// A run of one costly component among twenty cheap ones, with the work of
+/// the costly one.
+fn lump(costly: u64) -> (u64, Vec<(u64, Option<usize>)>) {
+    let mut parts = vec![(costly, Some(2))];
+    parts.extend(std::iter::repeat_n((1, Some(2)), 20));
+    (costly + 20, parts)
+}
+
+#[test]
+fn a_lump_projects_once_the_compile_has_finished_enough_of_its_size() {
+    let mut costliest = Vec::new();
+    let mut lumped_after = |costly| {
+        let run = lump(costly);
+        keep_costliest(&mut costliest, &run.1);
+        lumped(&run, &costliest)
+    };
+    // The first three of about the same cost, then the fourth projects;
+    // one more than twice as costly as the fourth costliest does not.
+    assert!(lumped_after(80));
+    assert!(lumped_after(60));
+    assert!(lumped_after(70));
+    assert!(!lumped_after(90));
+    assert!(!lumped_after(100));
+    assert!(lumped_after(200));
+    // A run spread over many components is not lumped, nor one whose
+    // costliest components hold its rules.
+    assert!(!lumped(&(40, vec![(1, Some(2)); 40]), &[1; LUMPED]));
+    assert!(!lumped(&(100, vec![(90, Some(50)), (10, Some(2))]), &[90]));
+}

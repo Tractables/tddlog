@@ -174,6 +174,8 @@ pub(crate) struct QueryEvaluation {
     /// go on then.
     took: bool,
     spent: bool,
+    /// The work clock where the evidence walk finished, in the call it did.
+    walked_at: Option<u64>,
 }
 
 impl QueryEvaluation {
@@ -238,6 +240,7 @@ impl QueryEvaluation {
             pending_query: None,
             took: false,
             spent: false,
+            walked_at: None,
             sizes: QuerySizes {
                 recounts: compiled.for_queries.recounts,
                 negations: settled.negations,
@@ -263,11 +266,28 @@ impl QueryEvaluation {
         self.walk.walks_again() && !self.took
     }
 
-    /// The steps of the phase finished, and all of them: the evidence
-    /// walk's joins, then the queries answered.
+    /// The steps of the phase's part under way finished, and all of them:
+    /// the evidence walk's joins, then, once it has finished
+    /// ([`Self::walked_at`]), the queries answered.
     pub(crate) fn progress(&self) -> (usize, usize) {
+        if self.walk.done {
+            (self.out.len(), self.queries)
+        } else {
+            self.walk.progress()
+        }
+    }
+
+    /// The steps of the whole phase finished, and all of them: the
+    /// evidence walk's joins and the queries answered.
+    pub(crate) fn steps(&self) -> (usize, usize) {
         let (joined, joins) = self.walk.progress();
         (joined + self.out.len(), joins + self.queries)
+    }
+
+    /// The work clock where the evidence walk finished, in the call that
+    /// finished it, `None` before.
+    pub(crate) fn walked_at(&self) -> Option<u64> {
+        self.walked_at
     }
 
     /// The weighted count of the evidence formula, after a call of
@@ -341,6 +361,7 @@ impl QueryEvaluation {
             out,
             pending_query,
             sizes,
+            walked_at,
             ..
         } = self;
         if *impossible {
@@ -351,6 +372,7 @@ impl QueryEvaluation {
             let walked = walk.run(backend, compiled, scopes, sizes);
             sizes.walk_seconds += t.elapsed().as_secs_f64();
             *evidence = walked?;
+            *walked_at = Some(backend.work_units());
         }
         let compiled = &*compiled;
         let scopes = Scopes {
@@ -402,14 +424,13 @@ impl QueryEvaluation {
             sizes,
         };
         for (atom, id, positive) in gp.queries.iter().skip(out.len()) {
-            // An answer the compile counted, or of an atom that cannot hold,
-            // takes no work, and the turn does not end before it: a trial
-            // whose compile ends past its turn's end finishes then, where
-            // it waited for its next turn to read the answers (liftsep11:
-            // 16 s of the other trials' turns).
-            if id.is_some_and(|a| !answers.compiled.for_queries.counted.contains_key(&a)) {
-                backend.pause()?;
-            }
+            // An answer the compile counted, one read off the counted
+            // evidence, or one of an atom that cannot hold takes no product,
+            // and the turn does not end before it: a trial whose compile or walk ends
+            // past its turn's end finishes then, where it waited for its
+            // next turn to read the answers (liftsep11: 16 s of the other
+            // trials' turns; noisyor240_360's `td`, 240 literals, a turn
+            // each of `dynamic:minfill` and `closed`).
             let p = match id {
                 None => {
                     if *positive {
@@ -418,7 +439,13 @@ impl QueryEvaluation {
                         Count::ONE
                     }
                 }
-                Some(a) => answers.probability(*a, *positive)?,
+                Some(a) => match answers.read(*a, *positive)? {
+                    Some(p) => p,
+                    None => {
+                        backend.pause()?;
+                        answers.product(*a, *positive)?
+                    }
+                },
             };
             *answers.pending_query = None;
             backend.kept();
@@ -619,25 +646,35 @@ struct Answers<'a> {
 }
 
 impl<'a> Answers<'a> {
-    /// `P(l | e)` for the literal `l` of polarity `positive` on `a`.
+    /// `P(l | e)` for the literal `l` of polarity `positive` on `a`, where
+    /// it takes no product: read off the counted evidence, or counted by
+    /// the compile; `None` otherwise ([`Self::product`]).
+    fn read(&mut self, a: AtomId, positive: bool) -> Result<Option<Count>, CompileError> {
+        // A literal's count reads the pass down, walked by the first
+        // literal under each level.
+        let t = Instant::now();
+        if let Some(p) = self.literal(a, positive)? {
+            self.sizes.count_seconds += t.elapsed().as_secs_f64();
+            return Ok(Some(p));
+        }
+        // Counted by the compile where it dropped the formula.
+        Ok(self
+            .compiled
+            .for_queries
+            .counted
+            .get(&a)
+            .map(|&(atom, negation)| if positive { atom } else { negation }))
+    }
+
+    /// `P(l | e)` for the literal `l` of polarity `positive` on `a`, where
+    /// [`Self::read`] gives none.
     ///
     /// The stored formula of a query atom is counted as it is. A query of
     /// the other polarity is `1 - m` from the stored formula's count `m`,
     /// or where that is too small to keep its digits, the count of the
     /// complement's formula (`eval::complement`). A fact's literal and a
     /// literal of the evidence are counted in the polarity asked.
-    fn probability(&mut self, a: AtomId, positive: bool) -> Result<Count, CompileError> {
-        // A literal's count reads the pass down, walked by the first
-        // literal under each level.
-        let t = Instant::now();
-        if let Some(p) = self.literal(a, positive)? {
-            self.sizes.count_seconds += t.elapsed().as_secs_f64();
-            return Ok(p);
-        }
-        // Counted by the compile where it dropped the formula.
-        if let Some(&(atom, negation)) = self.compiled.for_queries.counted.get(&a) {
-            return Ok(if positive { atom } else { negation });
-        }
+    fn product(&mut self, a: AtomId, positive: bool) -> Result<Count, CompileError> {
         // A query answered through a template counts the template's formula
         // under the probabilities it gives.
         let template = self.compiled.for_queries.templates.get(&a);
@@ -1012,8 +1049,9 @@ mod tests {
                     let mut budget = 1;
                     let mut stops = 0;
                     // The steps finished grow with each stop, out of the
-                    // walk's joins and the queries.
+                    // walk's joins, then out of the queries.
                     let mut done = 0;
+                    let mut answering = false;
                     let (answers, sizes) = loop {
                         let result = tree.context().run(|engine| {
                             let limit = LimitConfig::none().with_stop_rules(
@@ -1028,7 +1066,16 @@ mod tests {
                             Ok(result) => break result,
                             Err(CompileError::Tdd(OperationError::Stopped)) => {
                                 let (now, all) = state.progress();
-                                assert_eq!(all, gp.evidence.len() - 1 + gp.queries.len());
+                                if state.walk.done && !answering {
+                                    answering = true;
+                                    done = 0;
+                                }
+                                let steps = if answering {
+                                    gp.queries.len()
+                                } else {
+                                    gp.evidence.len() - 1
+                                };
+                                assert_eq!(all, steps);
                                 assert!(done <= now && now < all, "{done} {now} {all}");
                                 done = now;
                                 stops += 1;

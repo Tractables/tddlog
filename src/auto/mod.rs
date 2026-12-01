@@ -16,7 +16,9 @@
 //! counted from its target, or from the earliest finish projected in the
 //! race where that is later, to [`PROJECTED_DOUBLINGS`] doublings past it;
 //! one further out, or none, counts that many, so that without
-//! projections the trials take equal shares for their weights, and a
+//! projections the trials take equal shares for their weights; one that
+//! lost a query step counts up to twice that many where its steps left,
+//! each at that step's cost, take it further ([`Trial::unprojected`]); a
 //! trial projected to finish soon takes its turns ahead of the others,
 //! by up to that many doublings. The families trial starts on
 //! `families:0`'s layout. Where its estimate calls for it, the searched
@@ -710,11 +712,7 @@ fn run_within(
         // exactly twice what a cut step will have spent, near-equal
         // targets of trials cut short ordered the race by the size of
         // their cuts (nodice_coupon2-12-obs, 1.54 times the work).
-        let floor = if t.lost > 0 {
-            t.spent.saturating_add(t.lost).saturating_mul(2)
-        } else {
-            t.spent.saturating_add(1)
-        };
+        let floor = t.target_floor();
         loop {
             t.target = t.target.max(1).saturating_mul(2);
             if t.target >= floor || t.target == u64::MAX {
@@ -883,6 +881,9 @@ fn attempt(
     ledger.attempts += 1;
     let mut work = 0;
     let mut ahead = 0;
+    // What the turn's end charged for a step it cut short, and the work
+    // since the last step kept.
+    let mut stopped = (None, 0, 0);
     let result = tree.context().run(|engine| {
         let start_work = engine.limits().work_units();
         let mut limits = LimitConfig::none().with_memory_budget_bytes(memory_bytes);
@@ -927,10 +928,10 @@ fn attempt(
         ahead = backend.ended_before();
         t.ahead = t.ahead - paid + ahead;
         let cut = backend.cut_rest();
-        let charged = made - paid + ahead + cut;
+        let charged = made - paid + ahead + cut.unwrap_or(0);
         t.spent = t.spent.saturating_add(charged);
         t.last_work = charged;
-        t.lost = backend.lost() + cut;
+        stopped = (cut, backend.lost(), backend.past_turn());
         reached = Some(backend.vtree());
         t.kept = Some(backend.keep());
         evaluated
@@ -938,10 +939,13 @@ fn attempt(
     if let Some(reached) = reached {
         t.built.as_mut().unwrap().vtree = reached;
     }
+    let (cut, step, past) = stopped;
+    t.record_cut(cut, step, past);
     // A walk that started over in the attempt measures its pace from where
     // it began ([`Trial::began`]).
     if let Some((refusal, dropped)) = t.evaluation.walked_again.filter(|_| !walked) {
         t.progress.clear();
+        t.charged = cut.unwrap_or(0);
         ledger.notes.push(format!(
             "walked again: {} indicators={} putting nothing off, {dropped} units of walk dropped: {refusal}",
             t.kind,

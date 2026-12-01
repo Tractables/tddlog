@@ -37,6 +37,9 @@ pub(crate) struct Evaluation {
     /// off ([`Self::walk_again`]): the refusal that stopped the walk
     /// before, and the work units it had spent.
     pub(crate) walked_again: Option<(tididi::OperationError, u64)>,
+    /// The part of `query_work` the evidence walk spent, once it has
+    /// finished.
+    walk_work: Option<u64>,
     /// Whether the compile records its components for a trace of the run
     /// ([`tp::CompileTrace`]).
     traced: bool,
@@ -68,8 +71,8 @@ impl Evaluation {
     }
 
     /// The share of its phase finished, as the steps done and all of
-    /// them: the compile's components, or the query phase's joins and
-    /// queries ([`query::QueryEvaluation::progress`]). `None` before either
+    /// them: the compile's components, or the evidence walk's joins, or
+    /// the queries ([`query::QueryEvaluation::progress`]). `None` before either
     /// has started.
     pub(crate) fn progress(&self) -> Option<(usize, usize)> {
         match (&self.compilation, &self.query) {
@@ -77,6 +80,36 @@ impl Evaluation {
             (None, Some(q)) => Some(q.progress()),
             (None, None) => None,
         }
+    }
+
+    /// [`Self::progress`], but over the whole query phase: its walk's joins
+    /// and its queries together ([`query::QueryEvaluation::steps`]).
+    pub(crate) fn steps(&self) -> Option<(usize, usize)> {
+        match (&self.compilation, &self.query) {
+            (Some(c), _) => Some(c.progress()),
+            (None, Some(q)) => Some(q.steps()),
+            (None, None) => None,
+        }
+    }
+
+    /// Whether the evidence walk has finished, and the answers are under way.
+    pub(crate) fn answering(&self) -> bool {
+        self.walk_work.is_some()
+    }
+
+    /// The work of the query phase's part under way ([`Self::progress`]):
+    /// the evidence walk's, then the answers'.
+    pub(crate) fn part_work(&self) -> u64 {
+        self.query_work - self.walk_work.unwrap_or(0)
+    }
+
+    /// Whether half of the work of the components the compile's last run
+    /// finished went to a few of their rules
+    /// ([`tp::Compilation::lumped`]); false once it has finished.
+    pub(crate) fn lumped(&self) -> bool {
+        self.compilation
+            .as_ref()
+            .is_some_and(tp::Compilation::lumped)
     }
 
     /// The work units that settling the names of `decision` has spent
@@ -182,6 +215,15 @@ impl Evaluation {
             }
         }
         self.query_seconds += start.elapsed().as_secs_f64();
+        if self.walk_work.is_none()
+            && let Some(at) = self
+                .query
+                .as_ref()
+                .and_then(query::QueryEvaluation::walked_at)
+        {
+            let walked = (at - began.0).saturating_sub(self.settled_work() - began.1);
+            self.walk_work = Some(self.query_work + walked);
+        }
         self.query_work += since(self, began);
         let (results, mut sizes) = result?;
         // Short of the last call the phase may stop and go on in a later
@@ -252,6 +294,7 @@ impl Evaluation {
         }
         self.query = None;
         self.query_work = 0;
+        self.walk_work = None;
         self.walked_again = Some((refusal, dropped));
         true
     }
@@ -349,5 +392,66 @@ mod tests {
             .expect("nothing detached")
             .log10();
         assert!((got - want).abs() < 1e-9, "log10 P(e) {got} against {want}");
+    }
+
+    #[test]
+    fn the_walk_and_the_answers_are_measured_apart() {
+        // A naive Bayes model of 12 features, the first 8 observed, its
+        // class and the other 4 queried, run in turns of 16 units: the
+        // phase's steps are the walk's joins until the walk has finished,
+        // then the 5 answers, and its work is the walk's, then the answers'.
+        let mut bayes = String::from("0.5::cls(v1); 0.5::cls(v2).\nquery(cls(v1)).\n");
+        for i in 1..=12 {
+            let p = 0.1 + 0.06 * i as f64;
+            bayes.push_str(&format!(
+                "{p:.2}::obs({i}) :- cls(v1).\n{:.2}::obs({i}) :- cls(v2).\n",
+                1.0 - p
+            ));
+            bayes.push_str(&if i <= 8 {
+                format!("evidence(obs({i}), true).\n")
+            } else {
+                format!("query(obs({i})).\n")
+            });
+        }
+        let gp = crate::ground::ground(
+            &crate::syntax::parse_program(&bayes).unwrap(),
+            &GroundOptions::default(),
+        )
+        .unwrap();
+        let deps = crate::ground::deps::Deps::of(&gp);
+        let (layout, _) = crate::vtree::build(&gp, &deps, Kind::Closed).unwrap();
+        let tree = layout.vtree.clone();
+        let mut evaluation = Evaluation::default();
+        let mut joins = None;
+        let finished = loop {
+            let result = tree.context().run(|engine| {
+                let backend = TddBackend::new(engine, tree.clone());
+                backend.end_turn_at(backend.work_units() + 16);
+                evaluation
+                    .run(
+                        (&gp, &deps, &layout.order),
+                        &backend,
+                        (Kind::Closed, Projection::default()),
+                        1,
+                        false,
+                        None,
+                    )
+                    .map(|_| ())
+            });
+            if evaluation.is_compiled() && !evaluation.answering() {
+                let (_, all) = evaluation.progress().unwrap();
+                assert_eq!(*joins.get_or_insert(all), all);
+                assert_eq!(evaluation.part_work(), evaluation.query_work);
+            }
+            match result {
+                Err(CompileError::Tdd(OperationError::Stopped)) => {}
+                other => break other,
+            }
+        };
+        finished.unwrap();
+        assert!(joins.is_some_and(|j| j > 0), "no turn ended in the walk");
+        assert!(evaluation.answering());
+        assert_eq!(evaluation.progress().map(|(_, all)| all), Some(5));
+        assert!(evaluation.part_work() < evaluation.query_work);
     }
 }

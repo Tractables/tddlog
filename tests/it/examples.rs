@@ -2555,6 +2555,33 @@ mod larger {
         );
     }
 
+    /// `families:0` answers dog_pedigree before `closed` or `td` takes a turn:
+    /// both grow past 9 GB in turns that do not finish. Its first turn ends
+    /// inside a join of its evidence walk, which the turn's end cuts short.
+    #[test]
+    fn dog_pedigree_is_answered_by_its_families_trial_alone() {
+        let file = "larger/dog_pedigree.pl";
+        let data = std::fs::read(format!("examples/{file}")).unwrap();
+        let input =
+            tddlog::read(&data, tddlog::Format::of_path(file), &Default::default()).unwrap();
+        let options = Options {
+            evidence_probability: true,
+            ..Options::default()
+        };
+        let mut notes = Vec::new();
+        tddlog::solve(&input.program, &options, &mut |p| {
+            if let tddlog::Progress::Answered(run) = p {
+                notes.extend(run.vtree_notes.iter().cloned());
+            }
+        })
+        .unwrap();
+        let others: Vec<_> = notes
+            .iter()
+            .filter(|n| n.starts_with("trial: ") && !n.starts_with("trial: families:0 "))
+            .collect();
+        assert!(others.is_empty(), "{others:#?}");
+    }
+
     #[test]
     fn mastermind() {
         // 2192 codes are consistent with the scores; a colour's probability

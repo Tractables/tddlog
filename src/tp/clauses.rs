@@ -618,7 +618,8 @@ impl Factoring<'_> {
     /// The product `a ∧ b` of a body's last derived part `b` with the
     /// product `a` of the others, on `scope`, to be negated into the
     /// formula `acc`; or the two parts back, for the or-route
-    /// ([`OR_ROUTE_SHARE`]). Each is measured as it would be on `scope`.
+    /// ([`OR_ROUTE_SHARE`]). Each is measured as it would be on `scope`
+    /// with a level at every node ([`TddBackend::scope_size`]).
     fn last_product(
         &mut self,
         acc: &Formula,
@@ -626,7 +627,8 @@ impl Factoring<'_> {
         b: Part,
         scope: &VtreeScope,
     ) -> Result<Result<Formula, (Part, Part)>, CompileError> {
-        let size = |f: &Tdd, own: &VtreeScope| placed_count(self.backend.size(f), own, scope);
+        let size =
+            |f: &Tdd, own: &VtreeScope| placed_count(self.backend.scope_size(f, own), own, scope);
         let (s_acc, s_a, s_b) = (size(&acc.0, &acc.1), size(&a.0, &a.1), size(&b.0, &b.1));
         if s_acc.saturating_mul(OR_ROUTE_SHARE) <= s_a.min(s_b) {
             return Ok(Err((a, b)));
@@ -660,7 +662,7 @@ impl Factoring<'_> {
         b: Part,
         facts: &[tididi::Literal],
     ) -> Result<Tdd, CompileError> {
-        let size = |f: &Part| placed_count(self.backend.size(&f.0), &f.1, scope);
+        let size = |f: &Part| placed_count(self.backend.scope_size(&f.0, &f.1), &f.1, scope);
         let (a, b) = if size(&a) >= size(&b) { (a, b) } else { (b, a) };
         let b = if facts.is_empty() {
             b.owned(self.backend)?
