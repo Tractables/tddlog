@@ -34,9 +34,14 @@ pub(super) const WORK_PER_HELD_PAIR: u64 = 16;
 /// of the time, between one and two doublings out within two doublings
 /// 71%, and between four and six within four 49%, where trials projected
 /// past six doublings, or making no projection, finished within four
-/// doublings 16 to 29% of the time. The bound is what a wrong projection
-/// costs: no trial runs more than this many doublings ahead of another
-/// by its projection.
+/// doublings 16 to 29% of the time. The cap bounds what a wrong
+/// projection costs: at one level, a projection puts a trial at most this
+/// many doublings ahead of a trial without one; twice this many where that
+/// trial lost a query step ([`Trial::unprojected`]); and the gap from its
+/// projection up to its target more where, past
+/// [`super::trial::RANKED_SHARE`] of its phase, it is ranked at a
+/// projection before that target, which a cut may have raised doublings
+/// past it.
 pub(super) const PROJECTED_DOUBLINGS: f64 = 3.0;
 
 /// The work a trial has spent from which its compile stops between
@@ -50,8 +55,18 @@ pub(super) const PROJECTED_DOUBLINGS: f64 = 3.0;
 /// and two more for each doubling past it, where the circuits it wins have
 /// finished 1.3 to 16% of theirs at 2^23 and go on at about that pace or
 /// faster.
-pub(super) fn projected_from(first_pairs: usize) -> u64 {
-    (first_pairs as u64).saturating_mul(WORK_PER_HELD_PAIR)
+///
+/// In a turn whose target is at least that work, from the turn's start:
+/// the turn ends at its first component kept past its target, so a
+/// threshold at the target is read at that one component only, and not at
+/// all where the guard stops it. bb_zeroone_w2_w25's `program:fanin`,
+/// raised to 2^24 after it lost a component at 2^21, kept its last
+/// component of that turn at 16.31 M units, 0.47 M short, and lost the
+/// next at 27.3 M; read from the turn's start it stops at 5.5 M units
+/// (0.95 times the instructions; bb_zeroone_w1_w22 0.86).
+pub(super) fn projected_from(t: &Trial, first_pairs: usize) -> u64 {
+    let from = (first_pairs as u64).saturating_mul(WORK_PER_HELD_PAIR);
+    if t.target >= from { 0 } else { from }
 }
 
 /// Where `program` goes first, its first turn and those of the two trials
@@ -138,8 +153,24 @@ pub(super) fn bet_left(t: &Trial, left: u64) -> u64 {
 /// `decision` trial, projected at 2^31 to 2^34, otherwise ran on in its
 /// first turn until it had spent its weighted target or projected past
 /// 2^34, and at 3 000 steps ran out of memory.
+///
+/// After a turn so stopped ([`Trial::stopped_projected`]), from twice what
+/// the trial has spent where that is less than its target, as after a turn
+/// that spent its target: the target doubled from one the stop left
+/// unspent.
+/// bb_zeroone_w2_w21's `program:fanin`, stopped at 2^24.33 units in its
+/// turn of 2^25 and projected at 2^28.8, took a turn of 29.7 M units under
+/// its target of 2^26 before it was stopped again at 2^29.0, ahead of
+/// `closed`, which then answered. Read from twice what they spent, its
+/// turns and `program`'s were stopped at 4.1 to 7.4 M units (0.91 times the
+/// instructions; bb_zeroone_w1_w20 0.93, bb_zeroone_w2_w25 0.97).
 pub(super) fn horizon(t: &Trial) -> f64 {
-    (t.target.max(1) as f64).log2() - (t.weight.max(1) as f64).log2() + PROJECTED_DOUBLINGS
+    let at = if t.stopped_projected {
+        t.target.min(t.spent.saturating_mul(2))
+    } else {
+        t.target
+    };
+    (at.max(1) as f64).log2() - (t.weight.max(1) as f64).log2() + PROJECTED_DOUBLINGS
 }
 
 /// How much smaller the searched `families` layout must be estimated than

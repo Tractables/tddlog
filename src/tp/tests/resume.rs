@@ -327,3 +327,18 @@ fn a_lump_projects_once_the_compile_has_finished_enough_of_its_size() {
     assert!(!lumped(&(40, vec![(1, Some(2)); 40]), &[1; LUMPED]));
     assert!(!lumped(&(100, vec![(90, Some(50)), (10, Some(2))]), &[90]));
 }
+
+#[test]
+fn the_costliest_half_of_a_run_counts_the_rules_of_its_finished_components() {
+    // Half of the 85 units finished takes the 40 and the 35, of 3 of the 13
+    // rules; the unfinished 500 counts for neither.
+    let parts = [
+        (10, Some(4)),
+        (40, Some(1)),
+        (500, None),
+        (35, Some(2)),
+        (0, Some(6)),
+    ];
+    assert_eq!(costliest_half(&parts), (3, 13));
+    assert_eq!(costliest_half(&[(5, None)]), (0, 0));
+}

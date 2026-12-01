@@ -14,6 +14,134 @@ use super::policy::PROJECTED_DOUBLINGS;
 /// projected to finish in its next turn ([`Trial::projected`]).
 pub(super) const NEAR_FINISHED: f64 = 1.0 / 128.0;
 
+/// The least share of its target, as one over this, that the target of a
+/// trial left at the start of its query phase ([`Trial::target_floor`])
+/// leaves its next turn: the compile's last component ran past the turn's
+/// end, and the doubling past what it spent may leave a turn that
+/// measures nothing. nodice_coupon2-10-obs's `program:fanin` finished its
+/// compile at 2.07 M units in its first turn of 2^20, was raised to 2^21,
+/// 27 K units ahead, had its first answer stopped at twice that, and
+/// waited while `families:0` took three turns of 8.7 M units; on main,
+/// whose compile stopped short of its end, it answers in its next
+/// attempt, of 2.2 M.
+pub(super) const MIN_TURN_SHARE: u64 = 8;
+
+/// The least share of its phase's steps finished at which a trial
+/// projected to finish before its target is ranked at its projection
+/// ([`Trial::key`]): over less, the pace measures less of the phase than
+/// is left. arith_caesar_medium's `program:fanin`, cut once at 37% of its
+/// query steps at 2^25.6 units and projected at 2^26.0, so ranked took a
+/// turn of 0.42 G units at its raised target of 2^28, was cut again, and
+/// `program` answered after it (2.6 times the instructions); `families:0`
+/// on rl_caesar_2000 was at 77%, and the trials that gain on bb_pi_w16 and
+/// bb_spacex_w13 at 99% and 92%.
+pub(super) const RANKED_SHARE: f64 = 0.5;
+
+/// The least share of the rules a compile's lumped attempt finished that
+/// its costliest components, half of the work of those it finished, hold
+/// for the attempt to keep the projection of the last attempt that was not
+/// lumped ([`Trial::keeps_projection`]). nodice_water's `program:fanin`,
+/// lumped at 2^24 units with 7 of its 41 rules (17%) in that half and
+/// projected at 2^27.45 at 2^23, took the turn from `program`, lumped and
+/// projected at 2^37.5, and answered in 0.82 times the instructions;
+/// arith_triangle_large's, lumped at 2^26 with 2 of 22 (9%) and projected
+/// at 2^27.08, took the turn from `families:0` and answered in 0.48. Below
+/// it the kept projection gave turns to compiles that did not finish in
+/// them: `program` at 0.2% to 2.6% on bb_trueskill_w10 (2.43 times the
+/// instructions), bb_addFun_max_w17 (2.24), bb_addFun_sum_w17 (1.41) and
+/// `program:fanin` on bb_spacex_w13 (1.61).
+pub(super) const KEPT_SHARE: f64 = 0.08;
+
+/// The least pace, over the doublings since the projection it keeps, as a
+/// share of the pace that projection counted, of a lumped compile that
+/// keeps it ([`Trial::keeps_projection`]). bb_trueskill_w10's `closed`,
+/// lumped at 2^30 units with 2 of its 18 rules in its costliest half, went
+/// from 71.2% to 71.7% of its rules over the doubling where its projection
+/// counted 59 times that pace, and its kept projection gave it a turn of
+/// 2^31 units that did not finish (1.16 times the instructions);
+/// arith_triangle_large's `program:fanin` kept 19% of its pace.
+pub(super) const KEPT_PACE: f64 = 0.1;
+
+/// The race's earliest projected finish ([`Trial::ahead`]): the least
+/// [`Trial::finish`] of the trials not disabled that have spent work, or
+/// none (negative infinity) before any has. An untried trial's finish is
+/// its first target plus [`PROJECTED_DOUBLINGS`], a convention, and
+/// `families:0`'s first target is weighted: on arith_gcd_small, untried at
+/// 2^28 units while `program`, `program:fanin` and `closed` took turns at
+/// 2^24 to 2^27, it held the earliest at 2^31, every one of them,
+/// projected at 2^42.6 to 2^105, counted the most, and they took equal
+/// shares until `families:0` answered in 1.2 G units; counted from
+/// `program`'s projection, `program` took the turns and answered at 2^29.6
+/// (0.50 times the instructions). zeroone_w1_w18 (0.73) and
+/// zeroone_w1_w20 (0.81) likewise.
+pub(super) fn earliest(trials: &[Trial]) -> f64 {
+    let tried = trials.iter().filter(|t| !t.disabled && t.spent > 0);
+    tried
+        .map(Trial::finish)
+        .reduce(f64::min)
+        .unwrap_or(f64::NEG_INFINITY)
+}
+
+/// The trial that takes the next attempt, in a race whose earliest finish
+/// is `earliest`: one cut near its finish and not yet rushed
+/// ([`Trial::rushes`]); then the one projected to finish first, by its
+/// target, the doublings it counts past it or `earliest` and its weight
+/// ([`Trial::key`]); then the one of least [`Trial::doubt`]. Targets that
+/// double from the first stay on one grid, so ties are common. Within the
+/// tied trials the one further through its phase ([`Trial::share`]) goes
+/// first, then the first in the candidates' order. On bb_zeroone_w1_w18
+/// `closed`, lumped at 21% of its compile, and `program:fanin`, projected
+/// at 2^63.3 at 7% of its own, tied at 2^24 units; in order, fanin was
+/// projected near after its turn, led, and answered after a query of 4.6 G
+/// instructions, where `closed` answers in two turns more (2.4 times the
+/// instructions).
+///
+/// Of the tied compiles lumped at their last attempts ([`Trial::lumped`]),
+/// only the one whose costliest component grew least over its last attempt
+/// ([`Trial::growth`]) is weighed by its share, or the first in order where
+/// one of them has no growth: each share counts the cheap components beside
+/// the costly ones its pace stalls on, while a lumped compile's share
+/// against a compile not lumped kept bb_zeroone_w1_w18's gain above. On
+/// bb_trueskill_w10 `closed`, lumped at 72% of its compile, went before
+/// `program`, lumped at 46%, at 2^31 units, took a turn of 1.25 G units and
+/// was stopped before `program` answered (1.16 times the instructions);
+/// their costliest components grew 1.83 and 1.19 doublings per doubling.
+/// bb_trueskill_w8's `program:fanin`, at 68% and 1.75, likewise went before
+/// `program`, at 45% and 1.03, at 2^27 (1.73 times). By growth,
+/// arith_triangle_medium's `program:fanin`, at 67% and 0.87, goes before
+/// `program`, at 30% and 1.57, which by the order spent 19 M units more,
+/// and bb_tug_of_war_w16's `program:fanin`, at 40% and 0.58, before
+/// `program`, at 38% and 1.46. The work per rule of the costly components
+/// ranks the first three so and tug_of_war's the other way. The rule is on
+/// the tied set: by pairs, with no share between two lumped compiles, it
+/// is intransitive (arith_triangle_large's `program` and `program:fanin`,
+/// lumped, tied at 2^29 with `families:0`, not lumped).
+pub(super) fn next(earliest: f64, trials: &[Trial]) -> Option<usize> {
+    let rank = |i: &usize, j: &usize| {
+        let (a, b) = (&trials[*i], &trials[*j]);
+        (b.rushes().cmp(&a.rushes()))
+            .then(a.key(earliest).total_cmp(&b.key(earliest)))
+            .then(a.doubt(earliest).total_cmp(&b.doubt(earliest)))
+    };
+    let live = || (0..trials.len()).filter(|&i| !trials[i].disabled);
+    let first = live().min_by(rank)?;
+    let tied = live().filter(|i| rank(i, &first).is_eq());
+    let lumped = tied.clone().filter(|&i| trials[i].lumped);
+    let growths: Option<Vec<(usize, f64)>> = lumped
+        .clone()
+        .map(|i| Some((i, trials[i].growth()?)))
+        .collect();
+    let weighed = match growths {
+        Some(g) => g
+            .into_iter()
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i),
+        None => lumped.clone().next(),
+    };
+    tied.filter(|&i| !trials[i].lumped || Some(i) == weighed)
+        .min_by(|&i, &j| trials[j].share.total_cmp(&trials[i].share))
+}
+
 pub(super) struct Trial {
     pub(super) kind: Kind,
     pub(super) ground: Option<Arc<GroundProgram>>,
@@ -68,6 +196,18 @@ pub(super) struct Trial {
     /// to components holding few of the rules it finished
     /// ([`Self::projected`]).
     pub(super) lumped: bool,
+    /// Whether its last attempt's compile stopped between components,
+    /// projected past its horizon ([`super::policy::horizon`]).
+    pub(super) stopped_projected: bool,
+    /// The projection after its last attempt that was not lumped, with the
+    /// doublings of that attempt's target and its share, and whether its
+    /// last attempt, lumped, keeps it ([`Self::keeps_projection`]).
+    pub(super) unlumped: Option<(f64, f64, f64)>,
+    pub(super) kept_projection: bool,
+    /// What it had spent, and the work of the costliest component its
+    /// compile had finished ([`Evaluation::costliest`]), after the
+    /// attempt before its last and after its last ([`Self::growth`]).
+    pub(super) costliest: [(u64, u64); 2],
     pub(super) evaluation: Evaluation,
     pub(super) disabled: bool,
     /// Whether it has taken an attempt ahead of every trial
@@ -99,6 +239,10 @@ impl Trial {
             querying: false,
             answering: false,
             lumped: false,
+            stopped_projected: false,
+            unlumped: None,
+            kept_projection: false,
+            costliest: [(0, 0); 2],
             evaluation: Evaluation::default(),
             disabled: false,
             rushed: false,
@@ -177,12 +321,38 @@ impl Trial {
     /// The least target past its last attempt: past what it has spent, or,
     /// where the attempt cut a step short ([`Self::lost`]), twice what it
     /// will have spent once it has done that step again.
+    ///
+    /// For a cut once ([`Self::cut_once`]), without the charge up to the
+    /// run's stop ([`Self::cut`]), which both `spent` and the loss hold,
+    /// though no work was spent on it: pluck_string_editing's
+    /// `families:0`, cut in its first query turn of 2^20 units on a step of
+    /// 0.13 M with 1.0 M charged, was raised to 2^23, took a turn of 15.3 M
+    /// units, lost a step of 12.6 M, and `program:fanin` then answered in
+    /// 1.2 M; raised to 2^22, it waits (0.42 times the instructions;
+    /// bb_clinicalTrial1_w10 0.86).
     pub(super) fn target_floor(&self) -> u64 {
         if self.lost > 0 {
-            self.spent.saturating_add(self.lost).saturating_mul(2)
+            let charge = if self.cut_once { self.cut } else { 0 };
+            self.spent
+                .saturating_sub(charge)
+                .saturating_add(self.lost - charge)
+                .saturating_mul(2)
+        } else if self.unbegun() {
+            self.spent
+                .saturating_add(self.spent / (MIN_TURN_SHARE - 1))
+                .saturating_add(1)
         } else {
             self.spent.saturating_add(1)
         }
+    }
+
+    /// Whether its last attempt left it in its query phase before the
+    /// walk's first step, on no work of the phase ([`MIN_TURN_SHARE`]).
+    fn unbegun(&self) -> bool {
+        self.querying
+            && !self.answering
+            && self.share == 0.0
+            && self.began() >= self.spent.saturating_sub(self.charged)
     }
 
     /// Records the share of its phase finished after an attempt that did
@@ -199,6 +369,10 @@ impl Trial {
     /// turn each.
     pub(super) fn record_progress(&mut self) {
         self.lumped = self.evaluation.lumped();
+        let costliest = (self.spent, self.evaluation.costliest());
+        if self.costliest[1].0 < self.spent {
+            self.costliest = [self.costliest[1], costliest];
+        }
         if self.evaluation.answering() && !self.answering {
             self.answering = true;
             self.progress.clear();
@@ -208,6 +382,26 @@ impl Trial {
         if let Some((done, all)) = self.evaluation.steps().filter(|&(_, all)| all > 0) {
             self.share = done as f64 / all as f64;
         }
+        if self.lumped {
+            self.kept_projection = self.keeps_projection(self.evaluation.lump_share());
+        } else {
+            let target = (self.target.max(1) as f64).log2();
+            self.unlumped = self.projected().map(|p| (p, target, self.share));
+        }
+    }
+
+    /// Whether a lumped attempt at its target, the costliest half of whose
+    /// work held `lump_share` of the rules it finished, keeps the
+    /// projection of the last attempt that was not lumped: at least
+    /// [`KEPT_SHARE`], and its share has kept [`KEPT_PACE`] of the pace that
+    /// projection counted.
+    pub(super) fn keeps_projection(&self, lump_share: f64) -> bool {
+        let target = (self.target.max(1) as f64).log2();
+        lump_share >= KEPT_SHARE
+            && self.unlumped.is_some_and(|(p, at, done)| {
+                target > at
+                    && (self.share - done) * (p - at) >= KEPT_PACE * (1.0 - done) * (target - at)
+            })
     }
 
     /// [`Self::record_progress`] after an attempt that left the trial with
@@ -238,10 +432,20 @@ impl Trial {
     /// spent since. Infinite where that span finished no step of the
     /// phase; `None` before a compile has a record at half its target,
     /// or before a query phase has spent any work, but for answers that
-    /// finished steps on none, which are projected to finish where the
-    /// trial is: noisyor240_360's `td` read 105 of its 240 answers off the
-    /// counted evidence at no work, and the turn ended before the first
-    /// that needed a product. The records are by target, a power
+    /// have spent none, which are projected to finish where the trial is:
+    /// noisyor240_360's `td` read 105 of its 240 answers off the counted
+    /// evidence at no work, and the turn ended before the first that
+    /// needed a product. The walk's last join runs on to the run's stop,
+    /// so a turn often ends right after it, before the first answer:
+    /// clinicalTrial1_w8's `program`, so stopped at 2^26 units with its
+    /// one answer left, counted 3 doublings and waited while
+    /// `program:fanin` took 77 M units of turns, then answered in 5 units;
+    /// clickGraph_w14's `program:fanin`, with 12 answers left that cost
+    /// 60 units, waited while `program` took 0.1 G. So is a query phase
+    /// before the walk's first step ([`MIN_TURN_SHARE`]): nodice_coupon2-10-obs's
+    /// `program:fanin`, its compile finished at 2.07 M units in a first
+    /// turn of 2^20, waited while `families:0`, projected at 2^25.6, took
+    /// turns of 2.1 and 4.5 M units. The records are by target, a power
     /// of two times the first, rather than by the work spent, which an
     /// attempt stopped by work overruns by a little: by the work, a record
     /// at a hair past half the last one went unread, and the projection
@@ -284,6 +488,18 @@ impl Trial {
     /// has passed its floor once the turn is over, so what the join spent
     /// measures the turn, not the step, and the trial is projected from its
     /// pace as after a pause. Cut again at that step, it projects nothing.
+    /// Nor does it where its pace finishes the phase before the step cut is
+    /// done again and other steps are left: that step alone costs more than
+    /// the pace gives the rest, so the pace measures none of the others.
+    /// arith_ranking_large's `program:fanin`, cut once with 5 steps left on
+    /// one of 0.55 M units at 2^21.58 units spent, was paced to finish at
+    /// 2^21.62, tied `program` at its target raised to 2^24, took a turn of
+    /// 27.3 M units, lost a step of 14.6 M, and `program` then answered in
+    /// 0.89 M (2.6 times the instructions). Cut on its last step, it keeps
+    /// the projection: bb_clickGraph_w8's `program:fanin`, cut on its last
+    /// of 1.75 M units and paced to 2^21.39 at 2^21.02 spent, otherwise
+    /// waited while `families:0` and `program` took 15.7 M units of turns
+    /// (2.1 times).
     /// `program:fanin` on conjugate_gaussians_w21, cut in the tenth of its
     /// 58 query steps, which the rest of its phase took 12.5 M units for,
     /// otherwise waited while `families:0`, `program` and `closed` took
@@ -308,7 +524,9 @@ impl Trial {
     /// half of whose work went to components holding few of the rules it
     /// finished ([`Evaluation::lumped`]): the share of rules it finished
     /// measures the cheap components beside them, and says nothing of the
-    /// next that costs as much.
+    /// next that costs as much. Where those components hold enough of the
+    /// rules and its share keeps moving, the projection of its last attempt
+    /// that was not lumped stands ([`Self::keeps_projection`]).
     /// circ__bb_addFun_max_w17's `program`, 7.4 G units of compile, spends
     /// 97% of them in 31 of its 6539 components, 18 of them its last; at
     /// 2^30 units, its turns there the work of one to three such
@@ -316,24 +534,28 @@ impl Trial {
     /// of its rules and again at 99.3%, and took turns of 0.73, 0.90 and
     /// 2.16 G units while `program:fanin`, which answers in 1.3 G, waited.
     pub(super) fn projected(&self) -> Option<f64> {
-        if self.lumped && !self.near_finished() {
-            return None;
-        }
-        self.paced()
-    }
-
-    /// [`Self::projected`] but for a compile's lumped attempt.
-    fn paced(&self) -> Option<f64> {
         if self.near_finished() {
             return Some((self.target.max(1) as f64).log2());
         }
+        if self.lumped {
+            return self.unlumped.filter(|_| self.kept_projection).map(|u| u.0);
+        }
+        let mut redone = f64::NEG_INFINITY;
         if self.lost > 0 {
             let (bet, step) = self.lost_step();
             let fit = self.target.saturating_sub(self.spent).saturating_mul(2);
             if !bet || (self.left as u64).saturating_mul(step) > fit {
                 return None;
             }
+            if self.cut_once && self.left > 1 {
+                redone = (self.spent.saturating_add(step) as f64).log2();
+            }
         }
+        self.paced().filter(|&p| p >= redone)
+    }
+
+    /// The projection by its pace alone ([`Self::projected`]).
+    fn paced(&self) -> Option<f64> {
         let &(target, done) = self.progress.last()?;
         let before = self.progress.iter().rev().find(|&&(t, _)| t <= target / 2);
         let work = self.spent.saturating_sub(self.charged);
@@ -343,7 +565,7 @@ impl Trial {
                 (target as f64 / before as f64).log2(),
                 done - done_before,
             ),
-            None if self.answering && self.began() >= work && done > 0.0 => {
+            None if (self.answering || self.unbegun()) && self.began() >= work => {
                 return Some((self.spent.max(1) as f64).log2());
             }
             None if self.querying && self.began() > 0 && self.began() < work => (
@@ -386,6 +608,14 @@ impl Trial {
     /// compile's components are no such measure of each other
     /// ([`Self::lumped`]).
     pub(super) fn unprojected(&self) -> f64 {
+        self.reach().min(2.0 * PROJECTED_DOUBLINGS)
+    }
+
+    /// The doublings past its target where its steps left take it, as
+    /// [`Self::unprojected`] counts them but without its cap, which bounds
+    /// what a wrong count costs the trial's own turns, not the race's
+    /// earliest finish ([`Self::finish`]).
+    fn reach(&self) -> f64 {
         if self.lost == 0 || !self.querying || self.near_finished() {
             return PROJECTED_DOUBLINGS;
         }
@@ -394,7 +624,7 @@ impl Trial {
             .spent
             .saturating_add((self.left as u64).saturating_mul(step));
         let target = (self.target.max(1) as f64).log2();
-        ((rest as f64).log2() - target).clamp(PROJECTED_DOUBLINGS, 2.0 * PROJECTED_DOUBLINGS)
+        ((rest as f64).log2() - target).max(PROJECTED_DOUBLINGS)
     }
 
     /// Whether its last attempt was cut within the last [`NEAR_FINISHED`]
@@ -404,6 +634,18 @@ impl Trial {
     /// its joins alone, took a turn of 65 M units for one more join.
     pub(super) fn near_finished(&self) -> bool {
         self.lost > 0 && self.share >= 1.0 - NEAR_FINISHED
+    }
+
+    /// The doublings of the work of the costliest component its compile
+    /// has finished ([`Self::costliest`]) per doubling of what it spent,
+    /// over its last attempt; `None` before it has two records, the first
+    /// with a component finished. A lumped compile ([`Self::lumped`]) whose
+    /// costly components grow faster than its turns is stalled on them,
+    /// however many cheap rules it finishes beside them ([`next`]).
+    pub(super) fn growth(&self) -> Option<f64> {
+        let [(spent, cost), (now, last)] = self.costliest;
+        (cost > 0 && now > spent)
+            .then(|| (last as f64 / cost as f64).log2() / (now as f64 / spent as f64).log2())
     }
 
     /// Whether it takes the next attempt ahead of every trial: cut near
@@ -447,7 +689,7 @@ impl Trial {
 
     /// The doublings its projection puts its finish past its target, or
     /// past `earliest`, the earliest finish projected in the race
-    /// ([`Self::finish`]), where that is later: so trials all projected
+    /// ([`earliest`]), where that is later: so trials all projected
     /// past their targets take shares by their projections, not equal
     /// ones (arith_gcd_medium). At least none and at most
     /// [`PROJECTED_DOUBLINGS`]; a trial without a projection counts at
@@ -462,27 +704,60 @@ impl Trial {
         }
     }
 
-    /// Its projected finish, for the race's earliest ([`Self::ahead`]):
-    /// its projection, not before its target, or the doublings it counts
-    /// for want of one past its target ([`Self::unprojected`]). A
-    /// compile's lumped attempt ([`Self::lumped`]) leaves it no projection
-    /// that brings its finish nearer, but one past those doublings stands:
-    /// on circ__bb_zeroone_w2_w25 `program` and `program:fanin`, lumped and
-    /// paced to 2^1655 and 2^2538, otherwise put the earliest at 2^31, three
-    /// past their targets, and `closed`, projected at 2^35.2, waited a turn
-    /// of each (1.10 times the instructions).
+    /// Its projected finish, for the race's earliest ([`earliest`]):
+    /// its projection, not before its target, or, for want of one, where
+    /// its steps left take it past its target ([`Self::reach`]). So too
+    /// after a compile's lumped attempt ([`Self::lumped`]), however far its
+    /// pace, and no later than that where it kept a projection: that pace
+    /// measures nothing of the components left, the far side included. On
+    /// bb_zeroone_w2_w17 `closed`, lumped and paced past 2^67 at its target of 2^22, left the earliest to `program`'s
+    /// projection of 2^67.2 at that target, so `program` counted none and,
+    /// projected at 2^33 to 2^37, took turns up to 2^26 units and a query
+    /// turn of 1.39 G instructions while `program:fanin`, which answers at
+    /// 2^25, waited (1.57 times the instructions).
+    ///
+    /// Counted with the cap of [`Self::unprojected`], arith_gcd_medium's
+    /// `families:0`, which lost a step of 328 M units at 4348 of 33 799 query
+    /// steps, finished at 2^37 at its target of 2^31, where its steps left
+    /// take it to 2^43; it held the earliest there, `program`, projected at
+    /// 2^41.6, counted the most, and
+    /// `program:fanin` and `closed` took turns of 2.3 G units before
+    /// `program` answered (0.79 times the instructions).
     pub(super) fn finish(&self) -> f64 {
         let target = (self.target.max(1) as f64).log2();
+        let unprojected = target + self.unprojected();
         match self.projected() {
+            Some(p) if self.lumped => p.max(target).min(unprojected),
             Some(p) if p.is_finite() => p.max(target),
             Some(_) => target + PROJECTED_DOUBLINGS,
-            None => {
-                let rest = target + self.unprojected();
-                match self.paced().filter(|_| self.lumped) {
-                    Some(p) if p.is_finite() => p.max(rest),
-                    _ => rest,
-                }
-            }
+            None => target + self.reach(),
+        }
+    }
+
+    /// The doublings its projection puts its finish past its target or
+    /// `earliest`, as [`Self::ahead`] but not capped, which breaks a tie of
+    /// keys ([`next`]): none or more within twice
+    /// [`PROJECTED_DOUBLINGS`], twice that for a trial that has spent
+    /// nothing, and infinite for one projected further out or not at all.
+    /// By [`PROJECTED_DOUBLINGS`]'s counts a projection four to six
+    /// doublings out finished within four half the time, one further out or
+    /// none 16 to 29%: so an untried trial goes before trials projected that
+    /// far (arith_gcd_small's `families:0`, which answers, before three
+    /// projected 11 or more doublings past the earliest), and after one
+    /// projected nearer. zeroone_w2_w25's `closed`, projected 4.2 doublings
+    /// past the earliest, otherwise waited while the untried `families:0`
+    /// took a turn of 268 M units, and then answered.
+    pub(super) fn doubt(&self, earliest: f64) -> f64 {
+        if self.spent == 0 {
+            return 2.0 * PROJECTED_DOUBLINGS;
+        }
+        let target = (self.target.max(1) as f64).log2();
+        match self
+            .projected()
+            .map(|p| (p - target.max(earliest)).max(0.0))
+        {
+            Some(doubt) if doubt <= 2.0 * PROJECTED_DOUBLINGS => doubt,
+            _ => f64::INFINITY,
         }
     }
 
@@ -491,8 +766,32 @@ impl Trial {
     /// and the doublings it is projected past it ([`Self::ahead`]), for its
     /// weight. Without projections every trial counts the most and the
     /// trials take equal shares for their weights.
+    ///
+    /// A trial past [`RANKED_SHARE`] of its phase and projected to finish
+    /// before its target counts from that projection, not before what it
+    /// has spent, rather than from its target: the target bounds its turn, and after a cut it is raised to
+    /// twice what the trial will have spent once it has done the cut step
+    /// again ([`Self::target_floor`]), which may be doublings past the
+    /// projection. rl_caesar_2000's `families:0`, cut once at 77% of its
+    /// query steps at 2^27.6 units, its charge included, and projected at
+    /// 2^27.75, was raised to 2^30 and waited while `program` and
+    /// `program:fanin` each took turns up to 2^29 units of compile and
+    /// 0.75 G and 0.54 G of queries; it then finished in 0.13 G.
     pub(super) fn key(&self, earliest: f64) -> f64 {
-        (self.target.max(1) as f64).log2() + self.ahead(earliest) - (self.weight as f64).log2()
+        self.level() + self.ahead(earliest) - (self.weight as f64).log2()
+    }
+
+    /// The base-2 logarithm of the work it is ranked at ([`Self::key`]): its
+    /// target, or, past [`RANKED_SHARE`] of its phase, its projection where
+    /// that is before the target, not before what it has spent.
+    fn level(&self) -> f64 {
+        let target = (self.target.max(1) as f64).log2();
+        match self.projected() {
+            Some(p) if p < target && self.share >= RANKED_SHARE => {
+                p.max((self.spent.max(1) as f64).log2())
+            }
+            _ => target,
+        }
     }
 
     /// Frees what its attempts built, and the scratch its engine kept, where
@@ -506,6 +805,9 @@ impl Trial {
         self.querying = false;
         self.answering = false;
         self.lumped = false;
+        self.unlumped = None;
+        self.kept_projection = false;
+        self.costliest = [(0, 0); 2];
         self.charged = 0;
         if let Some(layout) = self.built.as_mut() {
             layout.vtree =

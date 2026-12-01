@@ -112,6 +112,20 @@ impl Evaluation {
             .is_some_and(tp::Compilation::lumped)
     }
 
+    /// [`tp::Compilation::lump_share`]; 1 once the compile has finished.
+    pub(crate) fn lump_share(&self) -> f64 {
+        self.compilation
+            .as_ref()
+            .map_or(1.0, tp::Compilation::lump_share)
+    }
+
+    /// [`tp::Compilation::costliest`]; 0 once the compile has finished.
+    pub(crate) fn costliest(&self) -> u64 {
+        self.compilation
+            .as_ref()
+            .map_or(0, tp::Compilation::costliest)
+    }
+
     /// The work units that settling the names of `decision` has spent
     /// within its budget, over every call, which no turn is charged for (`tp::settle`, `Settled::free`).
     pub(crate) fn settled_work(&self) -> u64 {

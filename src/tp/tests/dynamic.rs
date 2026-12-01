@@ -80,3 +80,53 @@ fn every_example_answers_the_same_on_a_vtree_searched_at_every_step() {
     }
     assert!(kept > 0, "no example kept a move");
 }
+
+/// A dynamic compile keeps each stored formula's search size rather than
+/// reading it again: the convergence tests and the searches' seeds read the
+/// kept sizes, which the compile checks in tests against the formulas. Some
+/// formulas live on projections of the home, where the search size also
+/// counts the home's nodes they have no level at; the largest final formula
+/// is counted in the pairs it holds.
+#[test]
+fn kept_sizes_are_the_formulas_sizes() {
+    let mut projected = 0;
+    for entry in std::fs::read_dir("examples").expect("the examples directory") {
+        let name = entry.expect("an entry").path();
+        if name.extension().is_none_or(|e| e != "pl")
+            || name.ends_with("unsound.pl")
+            || name.ends_with("chain.pl")
+        {
+            continue;
+        }
+        let program =
+            parse_program(&std::fs::read_to_string(&name).expect("reads")).expect("parses");
+        let gp = ground(&program, &GroundOptions::default()).expect("grounds");
+        let deps = Deps::of(&gp);
+        let (vtree::Layout { vtree, order, .. }, _) =
+            vtree::build(&gp, &deps, Kind::Dynamic).expect("builds");
+        for formulation in [Formulation::Dual, Formulation::Primal] {
+            vtree.context().run(|engine| {
+                let backend = TddBackend::new(engine, vtree.clone());
+                let var_of = fact_variables(&gp, &order);
+                let mut compilation =
+                    Compilation::new(&gp, &deps, var_of, formulation, &backend, Projection::Off)
+                        .expect("maps every fact")
+                        .dynamic(0);
+                compilation.run(&gp, &backend, true).expect("compiles");
+                let compiled = compilation.finish(&backend).expect("finishes");
+                let formulas: Vec<_> = compiled.formulas.iter().flatten().collect();
+                projected += formulas
+                    .iter()
+                    .filter(|f| backend.search_size(f) > f.pair_count())
+                    .count();
+                let largest = formulas.iter().map(|f| f.pair_count()).max();
+                assert_eq!(
+                    compiled.stats.final_max_pairs,
+                    largest.unwrap_or(0),
+                    "{name:?}"
+                );
+            });
+        }
+    }
+    assert!(projected > 0, "no formula on a projection carries pairs");
+}

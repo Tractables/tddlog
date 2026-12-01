@@ -8,19 +8,25 @@
 //! target, the engine work it may have spent by the end of its turn, at
 //! first its weight times [`FIRST_PAIRS`] times [`WORK_PER_PAIR`] units.
 //! Each attempt goes to the trial projected to finish its phase first for
-//! its weight ([`Trial::key`]), the first in the candidates' order on a
-//! tie, and may spend what the target leaves; once the trial has spent its
-//! target, the target doubles. A trial's projection is the work at which
-//! the pace of its last doubling finishes its phase, or the pace since its
-//! query phase began where that phase is younger ([`Trial::projected`]),
-//! counted from its target, or from the earliest finish projected in the
-//! race where that is later, to [`PROJECTED_DOUBLINGS`] doublings past it;
+//! its weight ([`Trial::key`]) and may spend what the target leaves; once
+//! the trial has spent its target, the target doubles. A trial's
+//! projection is the work at which the pace of its last doubling finishes
+//! its phase, or the pace since its query phase began where that phase is
+//! younger ([`Trial::projected`]), counted from its target, or from the
+//! earliest finish of the trials that have spent work where that is later
+//! ([`trial::earliest`]), to [`PROJECTED_DOUBLINGS`] doublings past it;
 //! one further out, or none, counts that many, so that without
 //! projections the trials take equal shares for their weights; one that
 //! lost a query step counts up to twice that many where its steps left,
-//! each at that step's cost, take it further ([`Trial::unprojected`]); a
-//! trial projected to finish soon takes its turns ahead of the others,
-//! by up to that many doublings. The families trial starts on
+//! each at that step's cost, take it further ([`Trial::unprojected`]).
+//! A trial cut near its phase's end goes first, once ([`Trial::rushes`]).
+//! A tie of keys goes to the trial projected nearer, an untried trial
+//! counting twice [`PROJECTED_DOUBLINGS`] and one projected further or not
+//! at all counting last ([`Trial::doubt`]), then to the one further
+//! through its phase, then to the first in the candidates' order; of the
+//! tied compiles lumped at their last attempts ([`Trial::lumped`]) only the
+//! one whose costliest component grew least ([`Trial::growth`]) is weighed
+//! by its share ([`trial::next`]). The families trial starts on
 //! `families:0`'s layout. Where its estimate calls for it, the searched
 //! families layout is built once the trial has spent what the search costs
 //! ([`policy::search_rent`]) or is retired before then, and at no other
@@ -568,29 +574,8 @@ fn run_within(
     // run fails with once every trial is retired or disabled.
     let mut refused: Option<tididi::OperationError> = None;
     loop {
-        // The next attempt goes to the trial projected to finish first, by
-        // its target, the race's earliest projected finish and its weight
-        // ([`Trial::key`]). Targets that double from the first stay on one
-        // grid, so ties are common; a tie goes to the trial projected
-        // fewer doublings past its target ([`Trial::ahead`]), then to one
-        // that has spent nothing, then to the first in order.
-        // arith_gcd_small's untried `families:0`, which answers, otherwise
-        // waited while the three trials before it took a turn more at the
-        // same target.
-        let earliest = trials
-            .iter()
-            .filter(|t| !t.disabled)
-            .map(Trial::finish)
-            .fold(f64::INFINITY, f64::min);
-        let next = (0..trials.len())
-            .filter(|&i| !trials[i].disabled)
-            .min_by(|&i, &j| {
-                let (a, b) = (&trials[i], &trials[j]);
-                (b.rushes().cmp(&a.rushes()))
-                    .then(a.key(earliest).total_cmp(&b.key(earliest)))
-                    .then(a.ahead(earliest).total_cmp(&b.ahead(earliest)))
-                    .then((a.spent > 0).cmp(&(b.spent > 0)))
-            });
+        let earliest = trial::earliest(&trials);
+        let next = trial::next(earliest, &trials);
         let Some(i) = next else {
             let error = refused.map_or_else(
                 || Error::Vtree("auto has no trial left".into()),
@@ -652,7 +637,7 @@ fn run_within(
         let rent = if weighed { None } else { search_rent(t, left) };
         let bounds = Bounds {
             work: bet_left(t, rent.unwrap_or(left)),
-            projected_from: projected_from(first_pairs),
+            projected_from: projected_from(t, first_pairs),
             horizon: horizon(t),
             rent: rent.is_some(),
         };
@@ -673,7 +658,7 @@ fn run_within(
             Err(error) => error,
         };
         t.record_progress();
-        let Some(_) = Stop::of(&error) else {
+        let Some(stop) = Stop::of(&error) else {
             if let tp::CompileError::Tdd(
                 e @ (tididi::OperationError::OverBudget | tididi::OperationError::IndexOverflow),
             ) = error
@@ -712,6 +697,7 @@ fn run_within(
         // exactly twice what a cut step will have spent, near-equal
         // targets of trials cut short ordered the race by the size of
         // their cuts (nodice_coupon2-12-obs, 1.54 times the work).
+        t.stopped_projected = matches!(stop, Stop::Projected);
         let floor = t.target_floor();
         loop {
             t.target = t.target.max(1).saturating_mul(2);

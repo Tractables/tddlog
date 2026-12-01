@@ -630,13 +630,22 @@ fn lumped(last_run: &(u64, Vec<(u64, Option<usize>)>), costliest: &[u64]) -> boo
     if (*all as f64) * (*all as f64) >= LUMPED as f64 * squares {
         return false;
     }
+    let Some(first) = parts.iter().filter(|p| p.1.is_some()).map(|p| p.0).max() else {
+        return false;
+    };
+    let (rules, finished) = costliest_half(parts);
+    let seen = costliest.len() == LUMPED && costliest[LUMPED - 1].saturating_mul(2) >= first;
+    finished > 0 && rules.saturating_mul(LUMPED) < finished && !seen
+}
+
+/// The rules of a run's costliest finished components that took half of
+/// the work of those it finished, the costliest first, and the rules of
+/// all it finished.
+fn costliest_half(parts: &[(u64, Option<usize>)]) -> (usize, usize) {
     let mut done: Vec<(u64, usize)> = parts.iter().filter_map(|&(w, r)| Some((w, r?))).collect();
     let work: u64 = done.iter().map(|&(w, _)| w).sum();
     let finished: usize = done.iter().map(|&(_, r)| r).sum();
     done.sort_unstable_by_key(|&(w, _)| std::cmp::Reverse(w));
-    let Some(&(first, _)) = done.first() else {
-        return false;
-    };
     let (mut half, mut rules) = (0u64, 0usize);
     for (w, r) in done {
         if half.saturating_mul(2) >= work {
@@ -645,8 +654,7 @@ fn lumped(last_run: &(u64, Vec<(u64, Option<usize>)>), costliest: &[u64]) -> boo
         half += w;
         rules += r;
     }
-    let seen = costliest.len() == LUMPED && costliest[LUMPED - 1].saturating_mul(2) >= first;
-    finished > 0 && rules.saturating_mul(LUMPED) < finished && !seen
+    (rules, finished)
 }
 
 /// Puts the components a run finished among the [`LUMPED`] costliest.
@@ -784,10 +792,26 @@ struct Fixpoint {
     seen: std::cell::RefCell<Vec<u64>>,
     /// The worklist of the cyclic component being compiled, between rounds.
     worklist: Option<Worklist>,
-    /// Live pairs of each atom's formula, and their sum, the cached
-    /// positives left out.
+    /// The search size ([`TddBackend::search_size`]) of each atom's formula
+    /// where the compile reads it, and their sum, the cached positives left
+    /// out: every atom's in a dynamic compile, whose guard and search read
+    /// the live pairs, and a cyclic component's atoms' in any compile, whose
+    /// convergence test reads them; 0 for the others.
     sizes: Vec<usize>,
     live: usize,
+}
+
+/// Checks a kept size against its formula's, in tests and debug builds: the
+/// compile keeps each stored formula's [`TddBackend::search_size`] rather than
+/// reading it again.
+fn check_size(backend: &TddBackend, f: &Tdd, size: usize) {
+    if cfg!(any(test, debug_assertions)) {
+        assert_eq!(
+            backend.search_size(f),
+            size,
+            "a kept size differs from its formula's"
+        );
+    }
 }
 
 impl Fixpoint {
@@ -1073,6 +1097,22 @@ impl Compilation {
     /// costliest, this run's included: the share then measures those too.
     pub(crate) fn lumped(&self) -> bool {
         lumped(&self.last_run, &self.costliest)
+    }
+
+    /// The share of the rules the last run finished that its costliest
+    /// components, half of the work of those it finished, hold
+    /// ([`Self::lumped`]); 1 where it finished none.
+    pub(crate) fn lump_share(&self) -> f64 {
+        match costliest_half(&self.last_run.1) {
+            (_, 0) => 1.0,
+            (rules, finished) => rules as f64 / finished as f64,
+        }
+    }
+
+    /// The work of the costliest component finished, by the run that
+    /// finished it; 0 before the first.
+    pub(crate) fn costliest(&self) -> u64 {
+        self.costliest.first().copied().unwrap_or(0)
     }
 
     /// The round a cyclic component under way is at, `None` between
@@ -1410,7 +1450,7 @@ impl Compilation {
         self.stats.final_max_pairs = formulas
             .iter()
             .flatten()
-            .map(|f| backend.search_size(f))
+            .map(|f| backend.size(f))
             .max()
             .unwrap_or(0);
         self.stats.queries_counted = self.for_queries.counted.len();
@@ -1438,6 +1478,10 @@ impl Compilation {
         guard: Option<usize>,
     ) -> Result<bool, CompileError> {
         let formulation = self.formulation;
+        // The search size of a formula stored outside a cyclic component's
+        // worklist, which only a dynamic compile reads.
+        let searched = self.dynamic.is_some();
+        let kept = |f: &Tdd| if searched { backend.search_size(f) } else { 0 };
         let by_head = &self.by_head;
         let var_of = &self.var_of;
         let link_of = &self.encoded.link_of;
@@ -1462,10 +1506,9 @@ impl Compilation {
         // The formula it refuses, reduced in full, is kept in `refused` for
         // the search that runs before the round runs again.
         //
-        // `watched_sized` takes `f`'s pairs as counted and returns them as
-        // they are after: a count walks every node of the diagram, and an
-        // atom's formula is counted once for the largest formula, the guard
-        // and the live pairs.
+        // `watched_sized` takes `f`'s search size as counted and returns it
+        // as it is after: a count walks every pair of the diagram, and an
+        // atom's formula is counted once for the guard and the live pairs.
         //
         // Without the guard, `watched` passes `f` through without counting
         // it: nothing else reads that count.
@@ -1779,12 +1822,14 @@ impl Compilation {
         let trace = &mut self.trace;
         let (sizes, live) = (&mut self.fixpoint.sizes, &mut self.fixpoint.live);
         // Store `f`, of `size` pairs, as `a`'s formula, keeping the live
-        // pairs.
-        let mut store = |a: AtomId, f: Tdd, size: usize, formulas: &mut Formulas| {
-            *live = *live - sizes[a as usize] + size;
-            sizes[a as usize] = size;
-            formulas[a as usize] = Some(Arc::new(f));
-        };
+        // pairs. `sizes[a]` is the stored formula's size until a search
+        // moves it, which sizes every formula again.
+        let mut store =
+            |a: AtomId, f: Tdd, size: usize, formulas: &mut Formulas, sizes: &mut [usize]| {
+                *live = *live - sizes[a as usize] + size;
+                sizes[a as usize] = size;
+                formulas[a as usize] = Some(Arc::new(f));
+            };
         if deps::has_internal_negation(gp, by_head, scc) {
             stats.cyclic_components += 1;
             let mut lambda_lookup = |b: AtomId| -> Result<Tdd, CompileError> {
@@ -1806,22 +1851,23 @@ impl Compilation {
             }
             for (&a, mut lambda) in scc.iter().zip(result) {
                 backend.minimize(&mut lambda, Reduce::Settled)?;
-                let pairs = backend.search_size(&lambda);
+                let pairs = backend.size(&lambda);
                 stats.max_pairs = stats.max_pairs.max(pairs);
                 if let Some(t) = trace.as_mut() {
                     t.update(a, Some(pairs), 0);
                 }
-                let lambda = watched(lambda, a)?;
-                let f = match formulation {
-                    Formulation::Primal => lambda,
+                let size = kept(&lambda);
+                let (lambda, size) = watched_sized(lambda, size, a)?;
+                let (f, size) = match formulation {
+                    Formulation::Primal => (lambda, size),
                     Formulation::Dual => {
                         let f = negate(NegationSource::WellFounded, Cow::Borrowed(&lambda))?;
                         lambda_cache.borrow_mut()[a as usize] = Some(Arc::new(lambda));
-                        f
+                        let size = kept(&f);
+                        (f, size)
                     }
                 };
-                let size = backend.search_size(&f);
-                store(a, f, size, formulas);
+                store(a, f, size, formulas, sizes);
                 version.borrow_mut()[a as usize] += 1;
             }
             return Ok(true);
@@ -1858,13 +1904,14 @@ impl Compilation {
                 }
             };
             stats.atom_updates += 1;
-            let pairs = backend.search_size(&f);
+            let pairs = backend.size(&f);
             stats.max_pairs = stats.max_pairs.max(pairs);
             if let Some(t) = trace.as_mut() {
                 t.update(a, Some(pairs), 0);
             }
-            let (f, pairs) = watched_sized(f, pairs, a)?;
-            store(a, f, pairs, formulas);
+            let size = kept(&f);
+            let (f, size) = watched_sized(f, size, a)?;
+            store(a, f, size, formulas, sizes);
             return Ok(true);
         }
         if self.fixpoint.worklist.is_none() {
@@ -1876,7 +1923,7 @@ impl Compilation {
             for &a in scc {
                 let f = bottom();
                 let size = backend.search_size(&f);
-                store(a, f, size, formulas);
+                store(a, f, size, formulas, sizes);
             }
         }
         let Worklist {
@@ -1915,8 +1962,8 @@ impl Compilation {
             // one here rather than after the test makes both canonical:
             // for a fixed vtree a minimized diagram is canonical
             // (tididi's `lib.rs`), so two of them are equivalent only if
-            // they have the same pair count. The pair count is the cheap
-            // half of the test; how often it answers on its own is the
+            // they have the same search size. The size is the cheap half
+            // of the test; how often it answers on its own is the
             // gap between `convergence_tests` and the equivalence count.
             // The settle is not extra work: on a round that changes the
             // formula it is the settle that was below, and on one that
@@ -1924,14 +1971,16 @@ impl Compilation {
             // have done on its own clone.
             backend.minimize(&mut f, Reduce::Settled).map_err(unfold)?;
             let pairs = backend.search_size(&f);
-            let sized = pairs == backend.search_size(old);
+            check_size(backend, old, sizes[a as usize]);
+            let sized = pairs == sizes[a as usize];
             let same = sized && backend.equivalent(&f, old).map_err(unfold)?;
             // The count is of the diagram comparisons the size test let
             // through.
             count(Op::Equivalent, usize::from(sized));
             stats.convergence_tests += 1;
+            let held = (!same).then(|| backend.size(&f));
             if let Some(t) = trace.as_mut() {
-                t.update(a, (!same).then_some(pairs), *iterations);
+                t.update(a, held, *iterations);
             }
             // The cache holds the stored formula's other polarity: the one
             // the update built, which is the old formula's too when the two
@@ -1939,10 +1988,10 @@ impl Compilation {
             if other.is_some() || !same {
                 lambda_cache.borrow_mut()[a as usize] = other.map(Arc::new);
             }
-            if !same {
-                stats.max_pairs = stats.max_pairs.max(pairs);
+            if let Some(held) = held {
+                stats.max_pairs = stats.max_pairs.max(held);
                 let (f, pairs) = watched_sized(f, pairs, a).map_err(unfold)?;
-                store(a, f, pairs, formulas);
+                store(a, f, pairs, formulas, sizes);
                 version.borrow_mut()[a as usize] += 1;
                 if let Some(ds) = dependents.get(&a) {
                     for &d in ds {
@@ -1989,6 +2038,14 @@ impl Compilation {
         self.fixpoint.lambda_cache.borrow_mut().clear();
         // A loop held for the next run is not among the formulas it moves.
         self.memo.get_mut().forget_held();
+        let pairs = self
+            .fixpoint
+            .formulas
+            .iter()
+            .zip(&self.fixpoint.sizes)
+            .filter_map(|(f, &size)| f.as_ref().map(|_| size))
+            .sum::<usize>()
+            + refused.as_ref().map_or(0, |f| backend.search_size(f));
         let mut members = self.fixpoint.formulas.formulas_mut();
         members.extend(refused.as_mut());
         let left = self.sccs.len() - self.next;
@@ -1997,7 +2054,7 @@ impl Compilation {
         } else {
             PoolRestarts::default()
         };
-        let found = backend.restructure(&mut members, restarts);
+        let found = backend.restructure(&mut members, pairs, restarts);
         drop(members);
         let refused = refused.map(|f| backend.search_size(&f));
         // A search that fails part way has still moved every formula onto

@@ -1419,6 +1419,110 @@ mod tests {
     }
 
     #[test]
+    fn summing_walks_with_batch_joins_given_up_keep_the_evidence_probability() {
+        // Random weighted CNFs over 10 facts, each clause's violation
+        // observed false, under two vtrees: P(e) as the summing walk takes
+        // it, with every batch join given up alone (rule J's chains), and
+        // putting nothing off (rule P off), against the 2^10 worlds.
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let n = 10;
+        let mut given_up = 0;
+        for _ in 0..10 {
+            let p: Vec<f64> = (0..n)
+                .map(|_| 0.1 + 0.8 * (next() % 1000) as f64 / 1000.0)
+                .collect();
+            let bodies: Vec<Vec<(usize, bool)>> = (0..14)
+                .map(|_| {
+                    let k = 2 + next() % 3;
+                    (0..k)
+                        .map(|_| ((next() % n as u64) as usize, next() % 2 == 0))
+                        .collect()
+                })
+                .collect();
+            let mut source = String::new();
+            for (v, q) in p.iter().enumerate() {
+                source.push_str(&format!("{q}::x({v}).\n"));
+            }
+            for (j, body) in bodies.iter().enumerate() {
+                let body: Vec<String> = body
+                    .iter()
+                    .map(|&(v, pos)| format!("{}x({v})", if pos { "" } else { "\\+" }))
+                    .collect();
+                source.push_str(&format!(
+                    "violated({j}) :- {}.\nevidence(violated({j}), false).\n",
+                    body.join(", ")
+                ));
+            }
+            let expected: f64 = (0..1usize << n)
+                .filter(|w| {
+                    bodies.iter().all(|body| {
+                        !body
+                            .iter()
+                            .all(|&(v, pos)| (w >> v) & 1 == usize::from(pos))
+                    })
+                })
+                .map(|w| {
+                    (0..n)
+                        .map(|v| if (w >> v) & 1 == 1 { p[v] } else { 1.0 - p[v] })
+                        .product::<f64>()
+                })
+                .sum();
+            let gp = crate::ground::ground(
+                &crate::syntax::parse_program(&source).unwrap(),
+                &GroundOptions {
+                    detach: false,
+                    ..GroundOptions::default()
+                },
+            )
+            .unwrap();
+            for strategy in [Kind::Closed, Kind::Families { search: false }] {
+                let Ok((
+                    crate::vtree::Layout {
+                        vtree: tree, order, ..
+                    },
+                    _,
+                )) = crate::vtree::build(&gp, &crate::ground::deps::Deps::of(&gp), strategy)
+                else {
+                    continue;
+                };
+                for (give_up, nothing_off) in [(false, false), (true, false), (false, true)] {
+                    let (mass, joins) = tree.context().run(|engine| {
+                        let backend = TddBackend::new(engine, tree.clone());
+                        let mut compiled = compile(
+                            &gp,
+                            fact_variables(&gp, &order),
+                            Formulation::Dual,
+                            &backend,
+                            Projection::default(),
+                        )
+                        .unwrap();
+                        let mut state = QueryEvaluation::new(&gp, &backend, &compiled);
+                        if nothing_off {
+                            state = state.putting_nothing_off();
+                        }
+                        state.walk.probe.give_up_batches = give_up;
+                        state.run(&gp, &backend, &mut compiled).unwrap();
+                        (state.evidence_mass(), state.walk.probe.unbatched_joins)
+                    });
+                    given_up += joins;
+                    let p_e = (gp.weight * mass).normalized().to_f64();
+                    assert!(
+                        (p_e - expected).abs() < 1e-12,
+                        "P(e) = {p_e}, expected {expected}, {strategy:?} {give_up} {nothing_off}"
+                    );
+                }
+            }
+        }
+        assert!(given_up > 0, "no batch join given up");
+    }
+
+    #[test]
     fn no_join_sums_out_a_variable_a_later_operand_has_as_a_leaf() {
         // A weighted CNF whose walk conjoins a group of factors. On the
         // group's shared scope each result would have a leaf for every

@@ -61,6 +61,22 @@
 //! less, and factors that put off would meet among themselves first are
 //! joined into it at their own nodes.
 //!
+//! A summing walk also passes a node's largest up where its parent's step
+//! sums out every variable a step at the node would leave open (rule P).
+//! A variable is summed at the highest node whose own factors read it, so
+//! a result made at the node keeps the variables under it that a factor
+//! above reads, whatever the order of its joins. Where the parent's own
+//! factors are the last to read all of them, that result is a step of the
+//! parent's sum taken in one order, the node's subtree first; passed up,
+//! the parent's factors meet the node's put-off ones in a batch, and its
+//! last join sums them out without the result ever held (DBN_11: a node
+//! whose step made 31.0 M pairs on 76 variables, all summed at the root;
+//! passed, the walk's largest formula holds 76 992 pairs, the batch joins
+//! given up as below). Where one variable stays open past the parent, a
+//! result over it is made further up in any case, and the pair test
+//! decides. The counts are taken once, when the observations are placed
+//! (`open_counts`).
+//!
 //! The test reads a summing join's result at the pairs it has before the
 //! full pass that `finish_join` runs on it ([`SETTLE_NODES`]), not after.
 //! The pass merges the nodes above the regions the join made, and a walk
@@ -96,34 +112,47 @@
 //! grows it, the chain the balanced tree avoids. Past the cap the batch
 //! is given up: what its joins still to come would have read goes
 //! into the target one at a time, and what they make is what their
-//! product with the target would have been. Where the walk sums nothing
-//! out, the chain takes the operands small beside the target first, by
-//! pairs per variable, then the others, and those that share few
-//! variables with the target last (`chain_order`): joined while the chain is the target's size, a
-//! small operand costs little, and one apart from the target multiplies
-//! the chain. Where the walk sums out, it takes them in the order the batch's joins read
-//! them, which keeps the factors of one node together (see below). The
-//! cap reads the
-//! pairs a conjunction stores in flight, which pass it before the result
+//! product with the target would have been. The chain takes the operands
+//! small beside the target first, by pairs per variable, then the others,
+//! and those that share few variables with the target last
+//! (`chain_order`): joined while the chain is the target's size, a small
+//! operand costs little, and one apart from the target multiplies the
+//! chain. The cap reads the pairs a conjunction stores in flight, which pass it before the result
 //! would where every level is written out; a result whose levels hold
 //! pairs as their description can finish past the cap, and gives its batch
 //! up after the join instead (`EvidenceWalk::finish_join`).
 //!
-//! Where the walk sums out, that chain can grow through factors that read
-//! the target's variables before the last of their readers joins and the
-//! join sums them out (pedigree34: a chain of 30 factors into a 1.02 M-pair
-//! target grew to 106 M pairs and fell to 1.47 M at its 17th factor). Each
-//! join of such a chain is tried capped at [`DEFER_GROWTH`] times the
-//! target's pairs, or the floor any capped join has; past the cap, the
-//! factors still to come make a batch again, whose product meets the
-//! chain's result: among themselves they sum out what only they read
-//! before the result holds it (pedigree34's largest result 12.4 M pairs).
-//! That batch's joins are capped as any batch's are, and given up, it goes
-//! into the result as an uncapped chain, in the order of the first: where
-//! the factors' products grow past their caps among themselves too
-//! (pedigree38's 43 714-pair factor met with 661 pairs), the walk's order
-//! stands. A walk that sums nothing out has no join that shrinks the
-//! chain's result, and its chains are not capped.
+//! Where the walk sums out, a join past its cap gives up that join, not
+//! its batch (rule J): the cap compares one join with the target-side
+//! joins it saves and says nothing of the others. Its two operands, or its
+//! result where it was made past the cap, leave the batch; the join that
+//! read its result reads its other operand, and the batch's other joins go
+//! on under their caps. Where the batch has joins to come and the given-up
+//! join's floor, [`DEFER_GROWTH`] times the pairs it gives up, is at or
+//! above the target's pairs, the target takes them at once, with the made
+//! items of the join that was to read the product, smallest first, into a
+//! new slot that this join reads in the target's place and the batch's
+//! caps and full plans read as its target. Operands that large grow the
+//! target, and caps that read the target as it was give the batch's next
+//! joins up too (pedigree42: a join of 1 587 and 372 265 pairs beside a
+//! target of 380 829; left for the reader, the batch's next join, capped
+//! at the target, was given up as well, its 209 846-pair operand took the
+//! chain to 3.2 M pairs, and the chain's last join, summing it with the
+//! 372 265 pairs, took more than half the walk; taken at once, the
+//! batch's product was made whole, 1.34 M pairs, and met the 1.17 M-pair
+//! target last, 0.19 of the instructions).
+//! Otherwise the target takes them at the reader, with the batch's product
+//! and the other items of that join, one at a time, smallest first and
+//! uncapped (`EvidenceWalk::give_up_join`): at a node's step its own small
+//! items come before the operands (pedigree25: a 339-pair item joined last
+//! behind two of 37 K and 39 K pairs made 3.2 M pairs, and first 2.5 M then
+//! 183 K; operands of 1 709 and 4 887 pairs beside a target of 68 672,
+//! taken at once, made 5.36 M pairs, where the batch's product of 1 414
+//! pairs joined the target first). Given up whole, DBN_11's root batch
+//! put each of its factors into the target, which carried the open
+//! variables through the chain to 31 M pairs; with only its join past the
+//! cap given up, the batch goes on to 45 536 pairs, and the last join sums
+//! everything.
 //!
 //! Where the batch given up is the largest child's, which the node sets
 //! aside to meet its other items smallest first, those items are conjoined
@@ -288,19 +317,23 @@ const SMALL_BELOW: usize = 64;
 /// [`EvidenceWalk::shared_scope`]).
 const SHARED_UP_TO: usize = 16;
 
-/// A conjunction the walk has planned: of two slots into a third, or of
+/// A conjunction the walk has planned: of two slots into a third; of
 /// several, whose two smallest are joined first when they all exist, then
-/// the two smallest of what is left, into the last slot.
+/// the two smallest of what is left, into the last slot; or of a target
+/// that takes the other items one at a time, smallest first, the chain of
+/// a batch join given up (`EvidenceWalk::give_up_join`).
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 enum Join {
     Two(usize, usize, usize),
     Smallest(Vec<usize>, usize),
+    Chain(usize, Vec<usize>, usize),
 }
 
 impl Join {
     /// The slot the join fills.
     fn out(&self) -> usize {
         match self {
-            Join::Two(_, _, out) | Join::Smallest(_, out) => *out,
+            Join::Two(_, _, out) | Join::Smallest(_, out) | Join::Chain(_, _, out) => *out,
         }
     }
 
@@ -309,6 +342,7 @@ impl Join {
         match self {
             Join::Two(..) => 2,
             Join::Smallest(items, _) => items.len(),
+            Join::Chain(_, items, _) => items.len() + 1,
         }
     }
 
@@ -317,6 +351,27 @@ impl Join {
         match self {
             Join::Two(a, b, _) => *a == slot || *b == slot,
             Join::Smallest(items, _) => items.contains(&slot),
+            Join::Chain(target, items, _) => *target == slot || items.contains(&slot),
+        }
+    }
+
+    /// The join reads `to` where it read `from`.
+    fn rename(&mut self, from: usize, to: usize) {
+        let swap = |slot: &mut usize| {
+            if *slot == from {
+                *slot = to;
+            }
+        };
+        match self {
+            Join::Two(a, b, _) => {
+                swap(a);
+                swap(b);
+            }
+            Join::Smallest(items, _) => items.iter_mut().for_each(swap),
+            Join::Chain(target, items, _) => {
+                swap(target);
+                items.iter_mut().for_each(swap);
+            }
         }
     }
 }
@@ -349,9 +404,6 @@ struct PendingFormula {
 struct Batch {
     target: usize,
     product: usize,
-    /// Made of a capped chain's factors still to come
-    /// (`EvidenceWalk::rebatch`).
-    chained: bool,
 }
 
 /// What a node built: its result, and where it passed that up, the factors
@@ -505,6 +557,68 @@ fn merge(vars: &mut Vec<VarId>, x: &[VarId], y: &[VarId]) {
     vars.extend_from_slice(&y[j..]);
 }
 
+/// Of a vtree node's variables, those a factor above the node reads, which
+/// a result made at the node keeps (`open`), and among them those that no
+/// factor above the node's parent reads (`closed_above`), which the
+/// parent's step sums out (rule P in the module documentation).
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct Open {
+    open: u32,
+    closed_above: u32,
+}
+
+/// [`Open`] per node of `tree` (by index), for factors at the nodes of
+/// `at` reading the variables given beside each, with `spans` the nodes'
+/// pre-order spans. A variable is summed at the highest node whose factors
+/// read it, its top: it is open at the nodes from its leaf up to the top,
+/// the top left out, and closed above at the top's child on that path.
+fn open_counts<'a>(
+    tree: &tididi::Vtree,
+    spans: &[(u32, u32)],
+    at: impl IntoIterator<Item = (usize, &'a [VarId])>,
+) -> Vec<Open> {
+    let mut top: FxHashMap<VarId, usize> = FxHashMap::default();
+    for (node, vars) in at {
+        for &v in vars {
+            let t = top.entry(v).or_insert(node);
+            if spans[node].0 < spans[*t].0 {
+                *t = node;
+            }
+        }
+    }
+    // Each open variable adds one at its leaf and takes one at its top, so
+    // that a node's sum over its subtree counts the variables open there.
+    let mut open = vec![0i64; tree.num_nodes()];
+    let mut closed_above = vec![0u32; tree.num_nodes()];
+    for (&v, &t) in &top {
+        let Some(leaf) = tree.leaf_of(v) else {
+            continue;
+        };
+        if leaf.idx() == t {
+            continue;
+        }
+        open[leaf.idx()] += 1;
+        open[t] -= 1;
+        let (l, r) = tree.children(VtreeIdx(t as u32));
+        let (from, to) = spans[l.idx()];
+        let under_l = (from..=to).contains(&spans[leaf.idx()].0);
+        closed_above[if under_l { l } else { r }.idx()] += 1;
+    }
+    for t in tree.bottomup() {
+        if !tree.node(t).is_leaf() {
+            let (l, r) = tree.children(t);
+            open[t.idx()] += open[l.idx()] + open[r.idx()];
+        }
+    }
+    open.into_iter()
+        .zip(closed_above)
+        .map(|(open, closed_above)| Open {
+            open: u32::try_from(open).expect("a count of variables"),
+            closed_above,
+        })
+        .collect()
+}
+
 /// The bottom-up evidence walk, with diagram operands in slots.
 /// Planning a node cannot stop; executing its conjunction queue can. A
 /// successful conjunction replaces its two operands, so checkpoints retain
@@ -549,14 +663,6 @@ pub(super) struct EvidenceWalk {
     /// joins is in, by the join's slot.
     batches: Vec<Batch>,
     batch_of: FxHashMap<usize, usize>,
-    /// The capped chains of given-up batches, by the slot each of their
-    /// joins fills, and the pairs of each chain's target, where it is capped
-    /// (module doc; [`EvidenceWalk::rebatch`]).
-    chain_of: FxHashMap<usize, usize>,
-    chain_start: Vec<Option<usize>>,
-    /// The place in its chain of each factor a batch made again took, which
-    /// the products of that batch's joins carry.
-    chain_order: FxHashMap<usize, usize>,
     union: Vec<VarId>,
     /// The leaves of the vtree's top chain, by variable, whether it ends
     /// over a node that is not a leaf, and the pre-order spans of the vtree's
@@ -597,6 +703,9 @@ pub(super) struct EvidenceWalk {
     /// (module doc; [`EvidenceWalk::put_nothing_off`]).
     put_off: bool,
     pub(super) put_offs: usize,
+    /// In a walk that sums out, [`Open`] per vtree node, filled once the
+    /// observations are placed.
+    open: Vec<Open>,
     pub(super) done: bool,
     /// The joins finished, each of which makes one formula of two: the
     /// walk makes one of the observed factors in one fewer.
@@ -612,11 +721,14 @@ pub(super) struct EvidenceWalk {
 pub(super) struct Probe {
     pub(super) reassociated: usize,
     pub(super) unbatched: usize,
+    /// Batch joins given up one at a time ([`EvidenceWalk::give_up_join`]).
+    pub(super) unbatched_joins: usize,
     pub(super) grouped: usize,
     /// Batches grouped by part.
     pub(super) by_part: usize,
     pub(super) ended_steps: usize,
-    /// Every batch is given up at its first join.
+    /// Every batch is given up at its first join, and in a walk that sums
+    /// out every batch join alone.
     pub(super) give_up_batches: bool,
     /// Every third room the walk asks for ([`EvidenceWalk::room`]) is
     /// refused, so that a step, which asks twice at most, is refused at
@@ -653,9 +765,6 @@ impl EvidenceWalk {
             shared: FxHashMap::default(),
             batches: Vec::new(),
             batch_of: FxHashMap::default(),
-            chain_of: FxHashMap::default(),
-            chain_start: Vec::new(),
-            chain_order: FxHashMap::default(),
             union: Vec::new(),
             chain,
             over_subtree,
@@ -673,6 +782,7 @@ impl EvidenceWalk {
             sum_out: None,
             put_off: true,
             put_offs: 0,
+            open: Vec::new(),
             completed_joins: 0,
             #[cfg(test)]
             probe: Probe::default(),
@@ -903,11 +1013,7 @@ impl EvidenceWalk {
             && self.joins.len() > from
         {
             let id = self.batches.len();
-            self.batches.push(Batch {
-                target,
-                product,
-                chained: false,
-            });
+            self.batches.push(Batch { target, product });
             for join in self.joins.range(from..) {
                 self.batch_of.insert(join.out(), id);
             }
@@ -1022,12 +1128,11 @@ impl EvidenceWalk {
         (by.into_iter().flatten().collect(), groups)
     }
 
-    /// Gives up batch `id`, one of whose joins went past its cap: what the
-    /// batch's joins still to come would have read goes into the batch's
-    /// target one at a time, in a walk that does not sum out by
-    /// [`chain_order`] and in one that does in the order the joins read
-    /// it, the two operands of that join first, and fills the slot of the
-    /// join that was to read the batch's product with the target. Where that join also read the node's other
+    /// Gives up batch `id` of a walk that does not sum out, one of whose
+    /// joins went past its cap: what the batch's joins still to come would
+    /// have read goes into the batch's target one at a time, by
+    /// [`chain_order`], and fills the slot of the join that was to read the
+    /// batch's product with the target. Where that join also read the node's other
     /// items, their product goes into the target first, so that the chain
     /// ends the node's step. The chain's last result is minimized in full
     /// (see the module documentation).
@@ -1035,11 +1140,8 @@ impl EvidenceWalk {
     /// The chain makes a slot and a join per operand of the batch's joins
     /// to come and one more, for which it takes room first.
     fn unbatch(&mut self, id: usize) -> Result<(), CompileError> {
-        let Batch {
-            target,
-            product,
-            chained,
-        } = self.batches[id];
+        debug_assert!(self.sum_out.is_none(), "a summing walk gives up joins");
+        let Batch { target, product } = self.batches[id];
         let operands: usize = self
             .joins
             .iter()
@@ -1062,6 +1164,7 @@ impl EvidenceWalk {
             match join {
                 Join::Two(a, b, _) => operands.extend([*a, *b]),
                 Join::Smallest(items, _) => operands.extend_from_slice(items),
+                Join::Chain(..) => unreachable!("a chain is in no batch"),
             }
             outs.push(join.out());
             false
@@ -1071,34 +1174,30 @@ impl EvidenceWalk {
             self.shared.remove(out);
         }
         operands.retain(|slot| !outs.contains(slot));
-        if chained {
-            operands.sort_by_key(|slot| self.chain_order.get(slot).copied().unwrap_or(usize::MAX));
-        } else if self.sum_out.is_none() {
-            let of_target = self.slots[target]
+        let of_target = self.slots[target]
+            .as_deref()
+            .and_then(|(_, scope)| scope.vars());
+        chain_order(&mut operands, |slot| {
+            let vars = self.slots[slot]
                 .as_deref()
-                .and_then(|(_, scope)| scope.vars());
-            chain_order(&mut operands, |slot| {
-                let vars = self.slots[slot]
-                    .as_deref()
-                    .and_then(|(_, scope)| scope.vars())?;
-                let shared = of_target.map_or(vars.len(), |t| {
-                    vars.iter().filter(|v| t.binary_search(v).is_ok()).count()
-                });
-                let pairs = self.slot_pairs[slot];
-                let place = if APART_BELOW * shared < vars.len() {
-                    Place::Apart
-                } else if SMALL_BELOW * pairs <= self.slot_pairs[target] {
-                    Place::Small
-                } else {
-                    Place::Other
-                };
-                Some(Width {
-                    place,
-                    pairs,
-                    vars: vars.len(),
-                })
+                .and_then(|(_, scope)| scope.vars())?;
+            let shared = of_target.map_or(vars.len(), |t| {
+                vars.iter().filter(|v| t.binary_search(v).is_ok()).count()
             });
-        }
+            let pairs = self.slot_pairs[slot];
+            let place = if APART_BELOW * shared < vars.len() {
+                Place::Apart
+            } else if SMALL_BELOW * pairs <= self.slot_pairs[target] {
+                Place::Small
+            } else {
+                Place::Other
+            };
+            Some(Width {
+                place,
+                pairs,
+                vars: vars.len(),
+            })
+        });
         let at = self
             .joins
             .iter()
@@ -1115,7 +1214,7 @@ impl EvidenceWalk {
             .expect("the join reading the product is planned")
         {
             Join::Two(_, _, out) => out,
-            Join::Smallest(items, out) => {
+            Join::Smallest(items, out) | Join::Chain(_, items, out) => {
                 let others: Vec<usize> = items
                     .into_iter()
                     .filter(|&slot| slot != target && slot != product)
@@ -1142,10 +1241,6 @@ impl EvidenceWalk {
             }
         };
         self.in_full.insert(into, None);
-        let capped = (!chained && self.sum_out.is_some()).then(|| {
-            self.chain_start.push(Some(self.slot_pairs[target]));
-            self.chain_start.len() - 1
-        });
         let mut acc = target;
         let count = operands.len();
         for (i, operand) in operands.into_iter().enumerate() {
@@ -1155,9 +1250,6 @@ impl EvidenceWalk {
                 self.slot(None, 0)
             };
             chain.push(Join::Two(acc, operand, next));
-            if let Some(c) = capped {
-                self.chain_of.insert(next, c);
-            }
             acc = next;
         }
         // In the node's step the other items can be made by joins planned
@@ -1172,49 +1264,142 @@ impl EvidenceWalk {
         Ok(())
     }
 
-    /// Makes the factors still to come of chain `c`, whose front join was
-    /// stopped at its cap, a batch whose product meets the front join's
-    /// result so far, and whether it did: not where one factor is left, or
-    /// one of them is still to be made (see the module documentation).
-    fn rebatch(&mut self, c: usize) -> Result<bool, CompileError> {
-        let len = self
+    /// Gives up the join of batch `id` that fills slot `out`, past its cap,
+    /// and no other (rule J in the module documentation): `moved`, its two
+    /// operands where it was stopped or its result where it was made, goes
+    /// into the batch's target in a chain, smallest first; the batch's other
+    /// joins go on under their caps. Where the batch has joins to come and
+    /// `moved`'s floor reaches the target's pairs, the chain is at the
+    /// queue's front with the made items of the join that was to read the
+    /// product, and its result is the target from then on; otherwise it is
+    /// that join, with the product and the join's other items. In the
+    /// batch, what was to read `out` reads the other operand of its join,
+    /// and a join left with one operand is gone in the same way. The caller
+    /// has taken the join off the queue.
+    fn give_up_join(&mut self, id: usize, out: usize, moved: &[usize]) -> Result<(), CompileError> {
+        self.batch_of.remove(&out);
+        self.shared.remove(&out);
+        let mut product = self.batches[id].product;
+        if product == out {
+            self.in_full.remove(&out);
+        } else {
+            let at = self
+                .joins
+                .iter()
+                .position(|join| join.reads(out))
+                .expect("a batch join's result is read in the batch");
+            let stands = match &mut self.joins[at] {
+                Join::Two(x, y, _) => Some(if *x == out { *y } else { *x }),
+                Join::Smallest(items, into) => {
+                    items.retain(|&slot| slot != out);
+                    match items[..] {
+                        [x] => Some(x),
+                        [x, y] => {
+                            self.joins[at] = Join::Two(x, y, *into);
+                            None
+                        }
+                        _ => None,
+                    }
+                }
+                Join::Chain(..) => unreachable!("a chain is in no batch"),
+            };
+            if let Some(stands) = stands {
+                let left = self.joins.remove(at).expect("the join found").out();
+                self.batch_of.remove(&left);
+                self.shared.remove(&left);
+                for join in &mut self.joins {
+                    join.rename(left, stands);
+                }
+                if left == product {
+                    product = stands;
+                    self.batches[id].product = stands;
+                    if let Some(target) = self.in_full.remove(&left) {
+                        self.in_full.insert(stands, target);
+                    }
+                }
+            }
+        }
+        let target = self.batches[id].target;
+        let read = if product == out { out } else { product };
+        let at = self
             .joins
             .iter()
-            .take_while(|join| {
-                matches!(join, Join::Two(..)) && self.chain_of.get(&join.out()) == Some(&c)
-            })
-            .count();
-        let mut acc = None;
-        let mut factors = VecDeque::with_capacity(len);
-        for join in self.joins.range(..len) {
-            let Join::Two(a, factor, _) = *join else {
-                unreachable!("a chain joins two slots");
-            };
-            acc.get_or_insert(a);
-            factors.push_back(factor);
+            .position(|join| join.reads(read))
+            .expect("a batch's product is read by a join planned after it");
+        let (operands, into) = match self.joins.remove(at).expect("the join found") {
+            Join::Two(x, y, into) => {
+                debug_assert!(x == target || y == target, "it reads the target");
+                (vec![x, y], into)
+            }
+            Join::Smallest(items, into) => {
+                #[cfg(test)]
+                {
+                    self.probe.ended_steps += 1;
+                }
+                (items, into)
+            }
+            Join::Chain(t, items, into) => {
+                debug_assert_eq!(t, target, "a batch's chain is into its target");
+                (items, into)
+            }
+        };
+        let items = operands
+            .into_iter()
+            .filter(|&slot| slot != target && slot != out);
+        let floor = self
+            .defer_growth
+            .saturating_mul(moved.iter().map(|&slot| self.slot_pairs[slot] as u64).sum());
+        let at_once = floor >= self.plan_size(target) as u64
+            && self
+                .joins
+                .iter()
+                .any(|join| self.batch_of.get(&join.out()) == Some(&id));
+        #[cfg(test)]
+        {
+            self.probe.unbatched_joins += 1;
         }
-        if len < 2 || factors.iter().any(|&f| self.slots[f].is_none()) {
-            return Ok(false);
+        if !at_once {
+            let mut items: Vec<usize> = items.collect();
+            items.extend_from_slice(moved);
+            self.joins.insert(at, Join::Chain(target, items, into));
+            return Ok(());
         }
-        let acc = acc.expect("the chain's front join");
-        self.room(len + 2)?;
-        let into = self.joins[len - 1].out();
-        let tail = self.joins.split_off(len);
-        for join in std::mem::take(&mut self.joins) {
-            self.chain_of.remove(&join.out());
+        let (made, mut rest): (Vec<usize>, Vec<usize>) =
+            items.partition(|&slot| slot != product && self.is_made(slot));
+        let mut takes = moved.to_vec();
+        takes.extend(made);
+        self.room(2)?;
+        let made = if rest.is_empty() {
+            into
+        } else {
+            let made = self.slot(None, 0);
+            rest.push(made);
+            self.joins.insert(
+                at,
+                match rest[..] {
+                    [x, y] => Join::Two(x, y, into),
+                    _ => Join::Smallest(rest, into),
+                },
+            );
+            made
+        };
+        for batch in &mut self.batches {
+            if batch.target == target {
+                batch.target = made;
+            }
         }
-        for (i, &factor) in factors.iter().enumerate() {
-            self.chain_order.insert(factor, i);
+        for of in self.in_full.values_mut() {
+            if *of == Some(target) {
+                *of = Some(made);
+            }
         }
-        let pairs = factors.iter().map(|&f| self.slot_pairs[f]).sum();
-        let id = self.batches.len();
-        let product = self
-            .conjoin_put_off(factors, &[Group { len, pairs }], acc)
-            .expect("a batch of two factors or more");
-        self.batches[id].chained = true;
-        self.joins.push_back(Join::Two(acc, product, into));
-        self.joins.extend(tail);
-        Ok(true)
+        self.joins.push_front(Join::Chain(target, takes, made));
+        Ok(())
+    }
+
+    /// Whether slot `id` holds a result: no join planned or waiting makes it.
+    fn is_made(&self, id: usize) -> bool {
+        !self.waiting.contains_key(&id) && !self.joins.iter().any(|join| join.out() == id)
     }
 
     /// An empty slot for a join's result, built on the scope over `shared`
@@ -1254,10 +1439,17 @@ impl EvidenceWalk {
         (!vars.is_empty() && vars.len() <= SHARED_UP_TO).then(|| vars.into())
     }
 
-    /// Whether a node below the root passes its largest item, `main`, up
-    /// and puts off the others, `rest` pairs (see the module doc).
-    fn puts_off(&self, rest: usize, main: usize) -> bool {
-        self.put_off && PUT_OFF_BELOW * rest < self.charged(main)
+    /// Whether `node`, below the root, passes its largest item, `main`, up
+    /// and puts off the others, `rest` pairs: where its parent's step sums
+    /// out every variable a step here would leave open (rule P), or where
+    /// the others weigh little beside `main` (see the module doc).
+    fn puts_off(&self, node: VtreeIdx, rest: usize, main: usize) -> bool {
+        self.put_off
+            && (self
+                .open
+                .get(node.idx())
+                .is_some_and(|o| o.open > 0 && o.closed_above == o.open)
+                || PUT_OFF_BELOW * rest < self.charged(main))
     }
 
     /// What the put-off test charges slot `id`: its plan pairs, and
@@ -1336,7 +1528,7 @@ impl EvidenceWalk {
             } else {
                 let rest = others.iter().sum::<usize>()
                     + children.iter().map(|b| b.put_off_size).sum::<usize>();
-                self.puts_off(rest, main)
+                self.puts_off(node, rest, main)
             };
         if kept { Vec::new() } else { waiting }
     }
@@ -1373,6 +1565,19 @@ impl EvidenceWalk {
                 compiled.formulas.take(a as usize);
             }
         }
+        if self.open.is_empty()
+            && let Some(so) = &self.sum_out
+        {
+            debug_assert_eq!(self.next_node, 0, "open counts before the first plan");
+            if self.spans.is_empty() {
+                self.spans = crate::eval::spans(tree);
+            }
+            let at = self
+                .at
+                .iter()
+                .flat_map(|(&node, ids)| ids.iter().map(move |&id| (node, so.support(id))));
+            self.open = open_counts(tree, &self.spans, at);
+        }
         let scopes = &Scopes {
             backend,
             compiled,
@@ -1391,6 +1596,11 @@ impl EvidenceWalk {
                     Join::Smallest(..) => {
                         self.room(1)?;
                         self.split_smallest();
+                        continue;
+                    }
+                    Join::Chain(..) => {
+                        self.room(1)?;
+                        self.split_chain();
                         continue;
                     }
                 };
@@ -1511,6 +1721,34 @@ impl EvidenceWalk {
         Ok((copied && last && self.sum_out.is_none()).then_some(a))
     }
 
+    /// Splits the front join, a chain, into the join of its target with its
+    /// smallest item and the chain of their product with the other items.
+    /// A waiting item is joined first, and the order taken on its size.
+    fn split_chain(&mut self) {
+        let Some(Join::Chain(target, mut items, out)) = self.joins.pop_front() else {
+            unreachable!("the front join is a chain");
+        };
+        let (smallest, _) = items
+            .iter()
+            .enumerate()
+            .min_by_key(|&(_, &id)| self.plan_size(id))
+            .expect("a chain holds an item");
+        let item = items.remove(smallest);
+        if let Some((x, y)) = self.waiting.remove(&item) {
+            items.push(item);
+            self.joins.push_front(Join::Chain(target, items, out));
+            self.joins.push_front(Join::Two(x, y, item));
+            return;
+        }
+        if items.is_empty() {
+            self.joins.push_front(Join::Two(target, item, out));
+        } else {
+            let made = self.slot(None, 0);
+            self.joins.push_front(Join::Chain(made, items, out));
+            self.joins.push_front(Join::Two(target, item, made));
+        }
+    }
+
     /// Splits the front join, of several slots smallest first, into the
     /// join of its two smallest and the join of their product with the
     /// rest.
@@ -1577,21 +1815,19 @@ impl EvidenceWalk {
         let floor = match batch {
             #[cfg(test)]
             Some(id) if self.probe.give_up_batches => {
-                self.unbatch(id)?;
+                if self.sum_out.is_some() {
+                    self.joins.pop_front();
+                    self.give_up_join(id, out, &[a, b])?;
+                } else {
+                    self.unbatch(id)?;
+                }
                 return Ok(false);
             }
             Some(id) => floor.max(self.charged(self.batches[id].target) as u64),
             None => floor,
         };
-        let chain = self.chain_of.get(&out).copied();
-        let floor = match chain.and_then(|c| self.chain_start[c]) {
-            Some(start) => floor.max(self.defer_growth.saturating_mul(start as u64)),
-            None => floor,
-        };
-        let chain = chain.filter(|&c| self.chain_start[c].is_some());
         let cap = (!last
             && (batch.is_some()
-                || chain.is_some()
                 || self.slot_pairs[a] >= self.defer_from
                     && self.slot_pairs[b] >= self.defer_from
                     && self.last_joins.contains(&out)))
@@ -1715,18 +1951,17 @@ impl EvidenceWalk {
                 };
                 self.restore_operands(a, b, fa, fb, Some(&scope), backend)?;
                 backend.kept();
-                if let Some(c) = chain {
-                    if !self.rebatch(c)? {
-                        self.chain_start[c] = None;
-                    }
-                    return Ok(false);
-                }
                 if self.settle_operands(a, b, backend)? && batch.is_none() {
                     self.in_full.insert(out, None);
                     return Ok(false);
                 }
                 if let Some(id) = batch {
-                    self.unbatch(id)?;
+                    if self.sum_out.is_some() {
+                        self.joins.pop_front();
+                        self.give_up_join(id, out, &[a, b])?;
+                    } else {
+                        self.unbatch(id)?;
+                    }
                     return Ok(false);
                 }
                 self.slot_pairs[out] = usize::try_from(floor).unwrap_or(usize::MAX);
@@ -2023,16 +2258,7 @@ impl EvidenceWalk {
         self.slots[out] = Some(Box::new(formula));
         self.slot_pairs[out] = size;
         self.shared.remove(&out);
-        let order = [a, b]
-            .iter()
-            .filter_map(|s| self.chain_order.remove(s))
-            .min();
-        if self.batch_of.remove(&out).is_some()
-            && let Some(order) = order
-        {
-            self.chain_order.insert(out, order);
-        }
-        self.chain_of.remove(&out);
+        self.batch_of.remove(&out);
         self.joins.pop_front();
         self.completed_joins += 1;
         backend.kept();
@@ -2046,7 +2272,11 @@ impl EvidenceWalk {
             && size as u64 > floor
             && self.batches[id].product != out
         {
-            self.give_up = Some(id);
+            if self.sum_out.is_some() {
+                self.give_up_join(id, out, &[out])?;
+            } else {
+                self.give_up = Some(id);
+            }
         }
         Ok(())
     }
@@ -2084,7 +2314,7 @@ impl EvidenceWalk {
         };
         let rest = items.iter().map(|&(_, z)| z).sum::<usize>() - size
             + put_off.iter().map(|&(_, z, _)| z).sum::<usize>();
-        if node != tree.root() && self.puts_off(rest, items[largest].0) {
+        if node != tree.root() && self.puts_off(node, rest, items[largest].0) {
             self.pass_up(node, largest, rest, items, put_off);
             return;
         }
@@ -2278,5 +2508,300 @@ mod tests {
             expected.dedup();
             assert_eq!(union, expected, "x {x:?} y {y:?}");
         }
+    }
+
+    /// A walk on no observations whose slots hold no formula, of `pairs`
+    /// pairs each, for the tests of its queue.
+    fn walk_of(pairs: &[usize]) -> EvidenceWalk {
+        let mut walk = EvidenceWalk::new(Vec::new(), &tididi::Vtree::balanced(2));
+        for &z in pairs {
+            walk.slot(None, z);
+        }
+        walk
+    }
+
+    /// Plans batch `joins` of `target`, making `product`, and `reader`.
+    fn plan_batch(
+        walk: &mut EvidenceWalk,
+        target: usize,
+        product: usize,
+        joins: Vec<Join>,
+        reader: Join,
+    ) -> usize {
+        let id = walk.batches.len();
+        walk.batches.push(Batch { target, product });
+        for join in &joins {
+            walk.batch_of.insert(join.out(), id);
+        }
+        walk.in_full.insert(product, Some(target));
+        walk.joins.extend(joins);
+        walk.joins.push_back(reader);
+        id
+    }
+
+    /// Gives up the front join, as a stop at its cap does.
+    fn give_up_front(walk: &mut EvidenceWalk, id: usize) {
+        let Some(Join::Two(a, b, out)) = walk.joins.pop_front() else {
+            panic!("a join of two at the front");
+        };
+        walk.give_up_join(id, out, &[a, b]).unwrap();
+    }
+
+    /// Rule P passes a node up where its parent sums out every variable it
+    /// leaves open, whatever the pairs say; otherwise, without open counts
+    /// (a walk that does not sum out) and where nothing is open, the pair
+    /// test decides, and a walk that puts nothing off passes nothing.
+    #[test]
+    fn a_node_whose_open_variables_its_parent_closes_passes_up() {
+        let mut walk = walk_of(&[1000]);
+        let node = VtreeIdx(0);
+        assert!(!walk.puts_off(node, 100, 0), "the pair test steps");
+        assert!(walk.puts_off(node, 10, 0), "the pair test passes");
+        walk.open = vec![
+            Open {
+                open: 2,
+                closed_above: 2,
+            };
+            3
+        ];
+        assert!(walk.puts_off(node, 100, 0));
+        walk.open[0].closed_above = 1;
+        assert!(
+            !walk.puts_off(node, 100, 0),
+            "one variable stays open above"
+        );
+        walk.open[0] = Open::default();
+        assert!(!walk.puts_off(node, 100, 0), "nothing open");
+        walk.open[0] = Open {
+            open: 2,
+            closed_above: 2,
+        };
+        walk.put_nothing_off();
+        assert!(!walk.puts_off(node, 100, 0), "a walk that puts nothing off");
+    }
+
+    /// Open counts on ((1 2) (3 (4 5))) with factors {1, 2} at (1 2),
+    /// {2, 3} at the root, {3, 4} at (3 (4 5)) and {4, 5} at (4 5),
+    /// counted by hand: 1 is summed at (1 2) and open only at its leaf, 2
+    /// and 3 at the root, 4 at (3 (4 5)), 5 at (4 5).
+    #[test]
+    fn open_counts_follow_each_variable_from_its_leaf_to_its_top() {
+        let leaf = |v| tididi::Vtree::leaf(VarId(v));
+        let join = |a: &tididi::Vtree, b: &tididi::Vtree| tididi::Vtree::join(a, b).unwrap();
+        let tree = join(
+            &join(&leaf(1), &leaf(2)),
+            &join(&leaf(3), &join(&leaf(4), &leaf(5))),
+        );
+        let l = |v| tree.leaf_of(VarId(v)).unwrap();
+        let up = |n: VtreeIdx| tree.node(n).parent().unwrap();
+        let (a, c) = (up(l(1)), up(l(4)));
+        let (b, root) = (up(c), tree.root());
+        let vars = |vs: &[u32]| vs.iter().map(|&v| VarId(v)).collect::<Vec<_>>();
+        let at = [
+            (a, vars(&[1, 2])),
+            (root, vars(&[2, 3])),
+            (b, vars(&[3, 4])),
+            (c, vars(&[4, 5])),
+        ];
+        let spans = crate::eval::spans(&tree);
+        let open = open_counts(
+            &tree,
+            &spans,
+            at.iter().map(|(n, vs)| (n.idx(), vs.as_slice())),
+        );
+        let o = |open, closed_above| Open { open, closed_above };
+        let expected = [
+            (l(1), o(1, 1)),
+            (l(2), o(1, 0)),
+            (a, o(1, 1)),
+            (l(3), o(1, 0)),
+            (l(4), o(1, 0)),
+            (l(5), o(1, 1)),
+            (c, o(1, 1)),
+            (b, o(1, 1)),
+            (root, o(0, 0)),
+        ];
+        for (n, want) in expected {
+            assert_eq!(open[n.idx()], want, "node {n:?}");
+        }
+    }
+
+    /// Of a batch ((0 1) (2 3)) into target 4, the join (0 1) past its cap
+    /// is given up alone: the product is (2 3), and the target takes it,
+    /// 0 and 1 in a chain into the reader's slot, as the target holds more
+    /// pairs than the join's floor. Then (2 3), now the product, is given
+    /// up too, and the chain takes 2 and 3.
+    #[test]
+    fn a_batch_join_past_its_cap_is_given_up_alone() {
+        let mut walk = walk_of(&[10, 20, 30, 40, 1000, 0, 0, 0, 0]);
+        let id = plan_batch(
+            &mut walk,
+            4,
+            7,
+            vec![Join::Two(0, 1, 5), Join::Two(2, 3, 6), Join::Two(5, 6, 7)],
+            Join::Two(4, 7, 8),
+        );
+        give_up_front(&mut walk, id);
+        assert_eq!(
+            Vec::from(std::mem::take(&mut walk.joins)),
+            vec![Join::Two(2, 3, 6), Join::Chain(4, vec![6, 0, 1], 8)]
+        );
+        assert_eq!(walk.batches[id].product, 6);
+        assert_eq!(walk.batch_of.keys().copied().collect::<Vec<_>>(), vec![6]);
+        assert_eq!(walk.in_full.get(&6), Some(&Some(4)));
+        assert_eq!((walk.probe.unbatched_joins, walk.probe.unbatched), (1, 0));
+        walk.joins
+            .extend([Join::Two(2, 3, 6), Join::Chain(4, vec![6, 0, 1], 8)]);
+        give_up_front(&mut walk, id);
+        assert_eq!(
+            Vec::from(std::mem::take(&mut walk.joins)),
+            vec![Join::Chain(4, vec![0, 1, 2, 3], 8)]
+        );
+        assert!(walk.batch_of.is_empty() && walk.in_full.is_empty());
+    }
+
+    /// A join whose floor reaches the target's pairs gives the target its
+    /// operands at once, into a new slot that the reader reads in its
+    /// place and the batch's caps and full plans read as the target. The
+    /// product given up next, with no batch join to come, goes into a
+    /// chain into that slot at the reader.
+    #[test]
+    fn a_join_whose_floor_reaches_the_target_gives_it_the_operands_at_once() {
+        let mut walk = walk_of(&[10, 20, 30, 40, 50, 0, 0, 0, 0]);
+        let id = plan_batch(
+            &mut walk,
+            4,
+            7,
+            vec![Join::Two(0, 1, 5), Join::Two(2, 3, 6), Join::Two(5, 6, 7)],
+            Join::Two(4, 7, 8),
+        );
+        give_up_front(&mut walk, id);
+        assert_eq!(
+            walk.joins,
+            VecDeque::from([
+                Join::Chain(4, vec![0, 1], 9),
+                Join::Two(2, 3, 6),
+                Join::Two(6, 9, 8)
+            ])
+        );
+        assert_eq!((walk.batches[id].target, walk.batches[id].product), (9, 6));
+        assert_eq!(walk.in_full.get(&6), Some(&Some(9)));
+        walk.joins.pop_front();
+        give_up_front(&mut walk, id);
+        assert_eq!(Vec::from(walk.joins), vec![Join::Chain(9, vec![2, 3], 8)]);
+    }
+
+    /// The join that makes the product, given up, leaves its reader the
+    /// target and the join's operands.
+    #[test]
+    fn a_given_up_product_leaves_its_reader_a_chain_of_the_operands() {
+        let mut walk = walk_of(&[10, 20, 0, 0, 1000, 0, 0, 0, 0]);
+        let id = plan_batch(
+            &mut walk,
+            4,
+            5,
+            vec![Join::Two(0, 1, 5)],
+            Join::Two(4, 5, 8),
+        );
+        give_up_front(&mut walk, id);
+        assert_eq!(Vec::from(walk.joins), vec![Join::Chain(4, vec![0, 1], 8)]);
+        assert!(walk.in_full.is_empty());
+    }
+
+    /// A join of several slots that reads the result given up reads the
+    /// others: of three, two left make a join of two; of two (a join of
+    /// several split), the one left stands for the join.
+    #[test]
+    fn a_join_of_several_loses_the_result_given_up() {
+        let mut walk = walk_of(&[10, 20, 30, 40, 1000, 0, 0, 0, 0]);
+        let id = plan_batch(
+            &mut walk,
+            4,
+            7,
+            vec![Join::Two(0, 1, 5), Join::Smallest(vec![5, 2, 3], 7)],
+            Join::Two(4, 7, 8),
+        );
+        give_up_front(&mut walk, id);
+        assert_eq!(
+            Vec::from(std::mem::take(&mut walk.joins)),
+            vec![Join::Two(2, 3, 7), Join::Chain(4, vec![7, 0, 1], 8)]
+        );
+        let mut walk = walk_of(&[10, 20, 30, 40, 1000, 0, 0, 0, 0]);
+        let id = plan_batch(
+            &mut walk,
+            4,
+            7,
+            vec![Join::Two(0, 1, 5), Join::Smallest(vec![5, 2], 7)],
+            Join::Two(4, 7, 8),
+        );
+        give_up_front(&mut walk, id);
+        assert_eq!(
+            Vec::from(std::mem::take(&mut walk.joins)),
+            vec![Join::Chain(4, vec![2, 0, 1], 8)]
+        );
+        assert_eq!(walk.batches[id].product, 2);
+        assert_eq!(walk.in_full.get(&2), Some(&Some(4)));
+    }
+
+    /// A result made past its cap is given up as its join would have
+    /// been, the result going into the chain in place of its operands.
+    #[test]
+    fn a_result_made_past_its_cap_goes_into_the_chain() {
+        let mut walk = walk_of(&[10, 20, 30, 40, 1000, 100, 0, 0, 0]);
+        let id = plan_batch(
+            &mut walk,
+            4,
+            7,
+            vec![Join::Two(2, 3, 6), Join::Two(5, 6, 7)],
+            Join::Two(4, 7, 8),
+        );
+        walk.batch_of.insert(5, id);
+        walk.give_up_join(id, 5, &[5]).unwrap();
+        assert_eq!(
+            Vec::from(walk.joins),
+            vec![Join::Two(2, 3, 6), Join::Chain(4, vec![6, 5], 8)]
+        );
+    }
+
+    /// pedigree25's shape: the product's reader is the node's step, which
+    /// holds a small item beside the target. Given up, the step is a
+    /// chain of the target with that item first, then the operands.
+    #[test]
+    fn a_given_up_step_takes_its_small_item_first() {
+        let mut walk = walk_of(&[36_986, 39_074, 339, 0, 48_503, 0, 0, 0, 0]);
+        let id = plan_batch(
+            &mut walk,
+            4,
+            5,
+            vec![Join::Two(0, 1, 5)],
+            Join::Smallest(vec![4, 5, 2], 8),
+        );
+        give_up_front(&mut walk, id);
+        assert_eq!(
+            Vec::from(std::mem::take(&mut walk.joins)),
+            vec![Join::Chain(4, vec![2, 0, 1], 8)]
+        );
+        assert_eq!(walk.probe.ended_steps, 1);
+        walk.joins.push_back(Join::Chain(4, vec![2, 0, 1], 8));
+        walk.split_chain();
+        assert_eq!(walk.joins.front(), Some(&Join::Two(4, 2, 9)));
+    }
+
+    /// A chain takes its items smallest first, and its last join fills
+    /// the chain's slot.
+    #[test]
+    fn a_chain_takes_its_items_smallest_first() {
+        let mut walk = walk_of(&[50, 10, 30, 0, 1000, 0, 0, 0, 0]);
+        walk.joins.push_back(Join::Chain(4, vec![0, 1, 2], 8));
+        let mut made = Vec::new();
+        while let Some(Join::Chain(..)) = walk.joins.front() {
+            walk.split_chain();
+            made.push(walk.joins.pop_front().unwrap());
+        }
+        assert_eq!(
+            made,
+            vec![Join::Two(4, 1, 9), Join::Two(9, 2, 10), Join::Two(10, 0, 8)]
+        );
+        assert!(walk.joins.is_empty());
     }
 }

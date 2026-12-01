@@ -204,6 +204,11 @@ impl SumOut {
         self.merged_dropped = self.dropped_from(a) + self.dropped_from(b);
     }
 
+    /// The program variables of slot `id`'s observations, ascending.
+    pub(super) fn support(&self, id: usize) -> &[VarId] {
+        self.support.get(id).map_or(&[], Vec::as_slice)
+    }
+
     /// The variables of slot `id`'s observations that collapses dropped
     /// from its scope.
     pub(super) fn dropped_from(&self, id: usize) -> usize {

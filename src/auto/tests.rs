@@ -477,6 +477,16 @@ fn where_program_leads_it_and_the_next_trials_take_turns() {
 }
 
 #[test]
+fn a_turn_whose_target_reaches_the_threshold_reads_its_horizon_from_its_start() {
+    let mut t = Trial::new(Kind::Program { fan_in: true });
+    t.spent = 3 << 20;
+    t.target = 1 << 23;
+    assert_eq!(projected_from(&t, FIRST_PAIRS), 1 << 24);
+    t.target = 1 << 24;
+    assert_eq!(projected_from(&t, FIRST_PAIRS), 0);
+}
+
+#[test]
 fn a_turn_projected_past_its_horizon_ends_between_components() {
     // At first pairs of 2^4 the first turns are of 2^4 units where
     // `program` leads, and the projection is read from 2^8 units on. The
@@ -590,29 +600,34 @@ fn a_small_compile_cannot_win_before_its_evidence_fits() {
     }
 }
 
+/// Turns grow by one work unit, so where one ends depends on what the
+/// library charges for each step; across chains of 11 to 40 facts some turn
+/// ends before a join.
 #[test]
 fn a_turn_ended_before_a_join_is_charged_its_estimate_and_answers_alike() {
-    let mut source = String::new();
-    for i in 0..13 {
-        source.push_str(&format!("0.5::f({i}).\nquery(f({i})).\n"));
-        if i < 12 {
-            source.push_str(&format!("evidence(f({i}),true).\n"));
+    let mut ended_before = 0;
+    for n in 11..=40 {
+        let mut source = String::new();
+        for i in 0..n {
+            source.push_str(&format!("0.5::f({i}).\nquery(f({i})).\n"));
+            if i < n - 1 {
+                source.push_str(&format!("evidence(f({i}),true).\n"));
+            }
+        }
+        source.push_str(&format!("query(\\+f({})).\n", n - 1));
+        let gp = regress(&source);
+        let run = bounded_alone_on(&gp, Kind::Closed, true);
+        if run.vtree_notes.iter().any(|n| n.contains("charged ahead")) {
+            ended_before += 1;
+        }
+        let answers = run.results.unwrap();
+        assert_eq!(answers.len(), n + 1);
+        for (i, r) in answers.iter().enumerate() {
+            let expected = if i < n - 1 { 1.0 } else { 0.5 };
+            assert!((r.probability - expected).abs() < 1e-12, "{n} facts: {r:?}");
         }
     }
-    source.push_str("query(\\+f(12)).\n");
-    let gp = regress(&source);
-    let run = bounded_alone_on(&gp, Kind::Closed, true);
-    assert!(
-        run.vtree_notes.iter().any(|n| n.contains("charged ahead")),
-        "no turn ended before a join: {:?}",
-        run.vtree_notes
-    );
-    let answers = run.results.unwrap();
-    assert_eq!(answers.len(), 14);
-    for (i, r) in answers.iter().enumerate() {
-        let expected = if i < 12 { 1.0 } else { 0.5 };
-        assert!((r.probability - expected).abs() < 1e-12, "{r:?}");
-    }
+    assert!(ended_before > 0, "no turn ended before a join");
 }
 
 #[test]
@@ -950,6 +965,23 @@ fn a_weighted_trials_horizon_is_that_of_its_level() {
         28.0 + PROJECTED_DOUBLINGS
     );
     assert_eq!(at(FAMILIES_WEIGHT, 1 << 34), 31.0 + PROJECTED_DOUBLINGS);
+}
+
+#[test]
+fn a_turn_after_a_projected_stop_reads_its_horizon_from_twice_what_it_spent() {
+    // bb_zeroone_w2_w21's `program:fanin`: stopped at 2^24.33 units in its
+    // turn of 2^25, its target doubled to 2^26.
+    let mut t = Trial::new(Kind::Program { fan_in: true });
+    (t.target, t.spent) = (1 << 26, 21 << 20);
+    assert_eq!(horizon(&t), 26.0 + PROJECTED_DOUBLINGS);
+    t.stopped_projected = true;
+    assert!(close(
+        Some(horizon(&t)),
+        (42.0f64 * 1024.0 * 1024.0).log2() + PROJECTED_DOUBLINGS
+    ));
+    // Stopped past half its target, it reads from its target.
+    t.spent = 40 << 20;
+    assert_eq!(horizon(&t), 26.0 + PROJECTED_DOUBLINGS);
 }
 
 #[test]
@@ -1752,14 +1784,17 @@ fn a_trial_is_projected_from_its_last_doubling() {
     // Nor does a trial that has not doubled its work in its compile.
     t.progress = vec![(3 << 20, 0.5), (1 << 22, 0.6)];
     assert_eq!(t.projected(), None);
-    // A trial's place in the turns is its projected finish, from its
-    // target to `PROJECTED_DOUBLINGS` past it, for its weight.
+    // A trial's place in the turns is its projected finish, at most
+    // `PROJECTED_DOUBLINGS` past its target, for its weight.
     let d = super::policy::PROJECTED_DOUBLINGS;
     t.progress = vec![(1 << 21, 0.5), (1 << 22, 0.9)];
     assert!(close(t.projected(), 22.25), "{:?}", t.projected());
     t.target = 1 << 23;
     assert_eq!(t.ahead(SOONER), 0.0);
     assert!(close(Some(t.key(SOONER)), 23.0));
+    t.share = 0.9;
+    assert!(close(Some(t.key(SOONER)), 22.25));
+    t.share = 0.0;
     t.progress = vec![(1 << 20, 0.1), (1 << 21, 0.2), (1 << 22, 0.4)];
     assert!(close(Some(t.ahead(SOONER)), 2.0));
     t.weight = 8;
@@ -1796,21 +1831,91 @@ fn a_compile_attempt_of_a_few_components_projects_nothing() {
 }
 
 #[test]
-fn a_lumped_attempt_paced_far_out_finishes_there() {
+fn a_lumped_attempt_finishes_where_an_unprojected_trial_does() {
     let d = super::policy::PROJECTED_DOUBLINGS;
-    let mut t = Trial::new(Kind::Program { fan_in: true });
-    t.target = 1 << 22;
-    t.lumped = true;
-    // Paced past the doublings it counts for want of a projection, its
-    // finish stays at its pace; nearer, at those doublings.
-    t.progress = vec![(1 << 21, 0.5), (1 << 22, 0.51)];
-    assert_eq!(t.projected(), None);
-    assert!((t.finish() - (22.0 + 49.0)).abs() < 1e-9, "{}", t.finish());
-    assert_eq!(t.key(SOONER), 22.0 + d);
-    t.progress = vec![(1 << 21, 0.5), (1 << 22, 0.9)];
-    assert_eq!(t.finish(), 22.0 + d);
-    t.lumped = false;
-    assert!((t.finish() - 22.25).abs() < 1e-9, "{}", t.finish());
+    let mut lumped = Trial::new(Kind::Closed);
+    (lumped.target, lumped.spent) = (1 << 22, 1 << 21);
+    lumped.lumped = true;
+    // Paced far past the doublings it counts for want of a projection, or
+    // nearer, its finish is at those doublings.
+    lumped.progress = vec![(1 << 21, 0.5), (1 << 22, 0.51)];
+    assert_eq!(lumped.projected(), None);
+    assert_eq!(lumped.finish(), 22.0 + d);
+    assert_eq!(lumped.key(SOONER), 22.0 + d);
+    lumped.progress = vec![(1 << 21, 0.5), (1 << 22, 0.9)];
+    assert_eq!(lumped.finish(), 22.0 + d);
+    // Beside it, a trial projected far past the same target counts the
+    // most, as it does from that target alone (bb_zeroone_w2_w17's
+    // `program` beside `closed`).
+    let mut far = Trial::new(Kind::Program { fan_in: false });
+    (far.target, far.spent) = (1 << 22, 1 << 21);
+    far.progress = vec![(1 << 21, 0.1), (1 << 22, 0.11)];
+    assert!(far.projected().is_some_and(|p| p > 22.0 + 2.0 * d));
+    let race = [far, lumped];
+    let earliest = super::trial::earliest(&race);
+    assert_eq!(earliest, 22.0 + d);
+    assert_eq!(race[0].ahead(earliest), d);
+    let [_, mut paced] = race;
+    paced.lumped = false;
+    assert!((paced.finish() - 22.25).abs() < 1e-9, "{}", paced.finish());
+}
+
+#[test]
+fn a_lumped_attempt_keeps_its_projection_where_its_costliest_hold_enough_rules() {
+    // nodice_water's `program:fanin` at 2^24 units: projected at 2^27.45
+    // after its attempt at 2^23, then lumped.
+    let d = super::policy::PROJECTED_DOUBLINGS;
+    let mut fanin = Trial::new(Kind::Program { fan_in: true });
+    (fanin.target, fanin.spent) = (1 << 25, 1 << 24);
+    fanin.progress = vec![(1 << 23, 0.5534), (1 << 24, 0.5976)];
+    fanin.lumped = true;
+    fanin.unlumped = Some((27.45, 23.0, 0.5534));
+    assert_eq!(fanin.projected(), None);
+    assert_eq!(fanin.finish(), 25.0 + d);
+    fanin.kept_projection = true;
+    assert_eq!(fanin.projected(), Some(27.45));
+    assert_eq!(fanin.finish(), 27.45);
+    // Kept, it finishes no later than an unprojected trial.
+    fanin.unlumped = Some((40.0, 23.0, 0.5534));
+    assert_eq!(fanin.finish(), 25.0 + d);
+    fanin.unlumped = Some((f64::INFINITY, 23.0, 0.5534));
+    assert_eq!(fanin.finish(), 25.0 + d);
+    // Ahead of `program`, lumped with nothing kept, at the target before.
+    fanin.unlumped = Some((27.45, 23.0, 0.5534));
+    let mut program = Trial::new(Kind::Program { fan_in: false });
+    (program.target, program.spent) = (1 << 24, 1 << 23);
+    program.progress = vec![(1 << 22, 0.5132), (1 << 23, 0.5578)];
+    program.lumped = true;
+    program.unlumped = Some((37.53, 22.0, 0.5132));
+    let race = [program, fanin];
+    let earliest = super::trial::earliest(&race);
+    assert_eq!(super::trial::next(earliest, &race), Some(1));
+}
+
+#[test]
+fn a_lumped_compile_keeps_its_projection_where_its_lump_holds_rules_and_its_share_moves() {
+    // nodice_water's `program:fanin` at 2^24 units: 7 of 41 rules in its
+    // costliest half, 4.4% of its rules where 10% were counted.
+    let mut fanin = Trial::new(Kind::Program { fan_in: true });
+    (fanin.target, fanin.share) = (1 << 24, 0.5976);
+    fanin.unlumped = Some((27.45, 23.0, 0.5534));
+    assert!(fanin.keeps_projection(7.0 / 41.0));
+    assert!(!fanin.keeps_projection(1.0 / 41.0));
+    // Nothing kept, or the projection's own attempt.
+    fanin.target = 1 << 23;
+    assert!(!fanin.keeps_projection(1.0));
+    (fanin.target, fanin.unlumped) = (1 << 24, None);
+    assert!(!fanin.keeps_projection(1.0));
+    // bb_trueskill_w10's `closed` at 2^30: its share all but stalled.
+    let mut closed = Trial::new(Kind::Closed);
+    (closed.target, closed.share) = (1 << 30, 0.7168);
+    closed.unlumped = Some((30.10, 29.0, 0.7124));
+    assert!(!closed.keeps_projection(2.0 / 18.0));
+    // arith_triangle_large's `program:fanin` at 2^26.
+    let mut triangle = Trial::new(Kind::Program { fan_in: true });
+    (triangle.target, triangle.share) = (1 << 26, 0.7437);
+    triangle.unlumped = Some((27.08, 25.0, 0.7185));
+    assert!(triangle.keeps_projection(2.0 / 22.0));
 }
 
 #[test]
@@ -1822,7 +1927,7 @@ fn trials_projected_past_their_targets_count_from_the_earliest_finish() {
     let d = super::policy::PROJECTED_DOUBLINGS;
     let projected = |before, done| {
         let mut t = Trial::new(Kind::Closed);
-        t.target = 1 << 30;
+        (t.target, t.spent) = (1 << 30, 1 << 30);
         t.progress = vec![(1 << 29, before), (1 << 30, done)];
         t
     };
@@ -1839,17 +1944,98 @@ fn trials_projected_past_their_targets_count_from_the_earliest_finish() {
     // the race, earlier than both: each counts from it the most again.
     let blind = Trial {
         target: 1 << 30,
+        spent: 1 << 29,
         ..Trial::new(Kind::Closed)
     };
     assert!(close(Some(blind.finish()), 30.0 + d));
-    let earliest = earliest.min(blind.finish());
-    assert_eq!((first.ahead(earliest), second.ahead(earliest)), (d, d));
+    let race = [first, second, blind];
+    let earliest = super::trial::earliest(&race);
+    assert!(close(Some(earliest), 30.0 + d));
+    assert_eq!((race[0].ahead(earliest), race[1].ahead(earliest)), (d, d));
+    // Untried, it sets no finish of the tried trials (arith_gcd_small's
+    // `families:0`).
+    let [first, second, mut blind] = race;
+    blind.spent = 0;
+    let race = [first, second, blind];
+    assert!(close(Some(super::trial::earliest(&race)), 38.0));
+    let [first, second, mut blind] = race;
+    blind.disabled = true;
+    blind.spent = 1;
+    let earliest = super::trial::earliest(&[first, second, blind]);
+    assert!(close(Some(earliest), 38.0));
+    assert_eq!(super::trial::earliest(&[]), f64::NEG_INFINITY);
     // A projection within the target counts from the target, earlier or
     // not: the earliest finish is never before the targets.
     let mut soon = projected(0.4375, 0.5);
     soon.target = 1 << 39;
     assert_eq!(soon.finish(), 39.0);
     assert_eq!(soon.ahead(soon.finish()), 0.0);
+}
+
+#[test]
+fn a_trial_projected_before_its_target_is_ranked_at_its_projection() {
+    // Half of its phase from 2^26 units to 2^27, a quarter left: projected
+    // at 2^27.5, and after a cut raised to 2^30. It is ranked there, not at
+    // its target, and not before what it has spent.
+    let mut t = Trial::new(Kind::Families { search: false });
+    (t.target, t.spent) = (1 << 30, (1 << 27) + (1 << 25));
+    t.progress = vec![(1 << 26, 0.25), (1 << 27, 0.75)];
+    t.share = 0.75;
+    assert!(close(t.projected(), 27.5), "{:?}", t.projected());
+    assert_eq!(t.ahead(SOONER), 0.0);
+    assert!(close(Some(t.key(SOONER)), 27.5), "{}", t.key(SOONER));
+    assert!(close(Some(t.key(29.0)), 27.5));
+    t.spent = 1 << 28;
+    assert!(close(Some(t.key(SOONER)), 28.0));
+    t.weight = 4;
+    assert!(close(Some(t.key(SOONER)), 26.0));
+    // Short of `RANKED_SHARE` of its steps, it counts from its target.
+    t.share = 0.375;
+    assert!(close(Some(t.key(SOONER)), 28.0));
+    t.share = 0.75;
+    // Projected past its target, it counts from the target as before.
+    (t.target, t.weight) = (1 << 27, 1);
+    assert!(close(Some(t.key(SOONER)), 27.5));
+    t.target = 1 << 26;
+    assert!(close(Some(t.key(SOONER)), 27.5));
+    // Without a projection it counts from its target.
+    t.progress.clear();
+    assert_eq!(t.key(SOONER), 26.0 + super::policy::PROJECTED_DOUBLINGS);
+}
+
+#[test]
+fn an_untried_trial_sets_no_earliest_finish() {
+    let projected = |target: u64, before, done| {
+        let mut t = Trial::new(Kind::Program { fan_in: false });
+        (t.target, t.spent) = (target, target);
+        t.progress = vec![(target / 2, before), (target, done)];
+        t
+    };
+    let mut untried = Trial::new(Kind::Closed);
+    untried.target = 1 << 28;
+    let keys = |race: &[Trial]| {
+        let e = super::trial::earliest(race);
+        (e, race.iter().map(|t| t.key(e)).collect::<Vec<_>>())
+    };
+    // clinicalTrial1_w10's `program` at 2^30, projected at 2^33, is the
+    // earliest and counts none: key 30, before the untried key of 31.
+    let mut race = vec![projected(1 << 30, 0.4, 0.55), untried];
+    assert!(
+        close(race[0].projected(), 33.0),
+        "{:?}",
+        race[0].projected()
+    );
+    let (e, k) = keys(&race);
+    assert!(close(Some(e), 33.0));
+    assert_eq!((k[0], k[1]), (30.0, 31.0));
+    // arith_gcd_small: trials projected far past the untried trial's
+    // finish take shares by their projections: the earliest, at 2^33,
+    // leads by the most.
+    race[0] = projected(1 << 25, 0.1, 0.2);
+    race.push(projected(1 << 25, 0.1, 0.11));
+    let (e, k) = keys(&race);
+    assert!(close(Some(e), 33.0));
+    assert_eq!((k[0], k[2]), (25.0, 28.0));
 }
 
 #[test]
@@ -1952,6 +2138,54 @@ fn a_trial_cut_at_its_turns_end_keeps_its_projection_once() {
 }
 
 #[test]
+fn a_cut_trial_paced_to_finish_before_its_cut_step_is_done_projects_nothing() {
+    // 0.85 of its phase a doubling, 5 steps left: paced to finish at
+    // 2^31.06 units, 2^31 spent.
+    let paced = 31.0 + 0.05 / 0.85;
+    let mut t = Trial::new(Kind::Program { fan_in: true });
+    for (target, done) in [(1 << 30, 10), (1 << 31, 95)] {
+        t.target = target;
+        t.spent = target;
+        t.record(false, Some((done, 100)));
+    }
+    assert!(close(t.projected(), paced), "{:?}", t.projected());
+    t.target = 1 << 33;
+    t.cut_once = true;
+    // The step cut had spent 2^25 units: done again, it leaves the pace's
+    // finish ahead.
+    t.lost = 1 << 26;
+    t.cut = (1 << 26) - (1 << 25);
+    assert!(close(t.projected(), paced), "{:?}", t.projected());
+    // It had spent 2^29: the pace's finish is before it is done again.
+    t.lost = 1 << 30;
+    t.cut = 1 << 29;
+    assert_eq!(t.projected(), None);
+    assert_eq!(t.ahead(SOONER), PROJECTED_DOUBLINGS);
+    // Unless it is the last step left; and a loss not cut once, a bet,
+    // keeps its pace.
+    t.left = 1;
+    assert!(close(t.projected(), paced), "{:?}", t.projected());
+    t.left = 5;
+    t.cut_once = false;
+    t.weight = FAMILIES_WEIGHT;
+    assert!(close(t.projected(), paced), "{:?}", t.projected());
+}
+
+#[test]
+fn a_cut_once_floors_its_target_without_its_charge() {
+    // pluck_string_editing's `families:0`: 1.10 M units spent in its turn
+    // of 2^20, cut on a step of 0.13 M, charged 1.0 M up to the run's stop.
+    let mut t = Trial::new(Kind::Families { search: false });
+    let (work, step, cut) = (1_097_802, 131_986, 999_350);
+    (t.target, t.spent) = (1 << 20, work + cut);
+    (t.lost, t.cut, t.cut_once) = (step + cut, cut, true);
+    assert_eq!(t.target_floor(), 2 * (work + step));
+    // Not cut once, the loss and what it spent count whole.
+    t.cut_once = false;
+    assert_eq!(t.target_floor(), 2 * (work + cut + step + cut));
+}
+
+#[test]
 fn a_cut_is_once_where_its_step_was_not_lost_before_nor_dwarfs_its_phase() {
     let mut t = Trial::new(Kind::Families { search: false });
     t.evaluation.query_work = 9 << 20;
@@ -1976,6 +2210,169 @@ fn a_cut_is_once_where_its_step_was_not_lost_before_nor_dwarfs_its_phase() {
     t.lost = 1 << 22;
     t.record_cut(Some(1 << 20), 8 << 20, 0);
     assert!(!t.cut_once);
+}
+
+#[test]
+fn a_tie_goes_to_a_near_projection_then_to_an_untried_trial() {
+    // zeroone_w2_w25's `closed` after its turn at 2^27: 40.5% to 47% of its
+    // compile in that doubling, projected at 2^35.2, raised to 2^28.
+    let mut closed = Trial::new(Kind::Closed);
+    for (target, done) in [(1 << 25, 181), (1 << 26, 405), (1 << 27, 470)] {
+        (closed.target, closed.spent) = (target, target);
+        closed.record(false, Some((done, 1000)));
+    }
+    closed.target = 1 << 28;
+    let mut untried = Trial::new(Kind::Families { search: false });
+    untried.target = 1 << 28;
+    let earliest = untried.finish();
+    assert_eq!(earliest, 31.0);
+    assert_eq!(closed.key(earliest), untried.key(earliest));
+    assert_eq!(closed.ahead(earliest), untried.ahead(earliest));
+    assert_eq!(Some(closed.doubt(earliest) + earliest), closed.projected());
+    assert_eq!(
+        untried.doubt(earliest),
+        2.0 * super::policy::PROJECTED_DOUBLINGS
+    );
+    // arith_gcd_small's `program`, 16% of its compile in two doublings,
+    // projected 11.5 past the earliest: the untried trial goes first.
+    let mut program = Trial::new(Kind::Program { fan_in: false });
+    for (target, done) in [(1 << 26, 190), (1 << 27, 239)] {
+        (program.target, program.spent) = (target, target);
+        program.record(false, Some((done, 1000)));
+    }
+    program.target = 1 << 28;
+    assert_eq!(program.key(earliest), untried.key(earliest));
+    assert_eq!(program.doubt(earliest), f64::INFINITY);
+}
+
+#[test]
+fn a_tie_of_doubts_goes_to_the_trial_further_through_its_phase() {
+    // bb_zeroone_w1_w18 at 2^24 units: `program:fanin`, projected at 2^63.5
+    // at 6.8% of its compile, and `closed`, lumped at 21% of its own.
+    let d = super::policy::PROJECTED_DOUBLINGS;
+    let mut fanin = Trial::new(Kind::Program { fan_in: true });
+    for (target, done) in [(1 << 22, 45), (1 << 23, 68)] {
+        (fanin.target, fanin.spent) = (target, target);
+        fanin.record(false, Some((done, 1000)));
+    }
+    fanin.target = 1 << 24;
+    assert!(
+        close(fanin.projected(), 23.0 + 0.932 / 0.023),
+        "{:?}",
+        fanin.projected()
+    );
+    let mut closed = Trial::new(Kind::Closed);
+    (closed.target, closed.spent) = (1 << 23, 1 << 23);
+    closed.record(false, Some((210, 1000)));
+    closed.target = 1 << 24;
+    closed.lumped = true;
+    let mut pair = [fanin, closed];
+    let earliest = super::trial::earliest(&pair);
+    let next = |race: &[Trial]| super::trial::next(earliest, race);
+    assert_eq!(earliest, 24.0 + d);
+    assert_eq!(pair[0].key(earliest), pair[1].key(earliest));
+    assert_eq!(pair[0].doubt(earliest), f64::INFINITY);
+    assert_eq!(pair[1].doubt(earliest), f64::INFINITY);
+    assert_eq!(next(&pair), Some(1));
+    pair.swap(0, 1);
+    assert_eq!(next(&pair), Some(0));
+    // Equally far through, the first in order goes first.
+    pair[0].share = pair[1].share;
+    assert_eq!(next(&pair), Some(0));
+    pair.swap(0, 1);
+    assert_eq!(next(&pair), Some(0));
+}
+
+#[test]
+fn a_tie_of_two_lumped_compiles_goes_to_the_first_in_order() {
+    // bb_trueskill_w10 at 2^31 units: `program`, lumped at 46% of its
+    // compile, and `closed`, lumped at 72% of its own.
+    let program = lumped(Kind::Program { fan_in: false }, 462);
+    let closed = lumped(Kind::Closed, 717);
+    let mut race = [program, closed];
+    assert_eq!(race[0].key(34.0), race[1].key(34.0));
+    assert_eq!(race[0].doubt(34.0), f64::INFINITY);
+    assert_eq!(race[1].doubt(34.0), f64::INFINITY);
+    assert_eq!(super::trial::next(34.0, &race), Some(0));
+    // With one of them not lumped, the share decides.
+    race[1].lumped = false;
+    assert_eq!(super::trial::next(34.0, &race), Some(1));
+}
+
+#[test]
+fn a_tie_weighs_one_lumped_compile_by_its_share() {
+    // arith_triangle_large at 2^29 units: `program` and `program:fanin`,
+    // lumped at 36% and 74% of their compiles, their costliest components
+    // grown 1.22 and 1.18 doublings per doubling, and `families:0`, not
+    // lumped, at 38% of its own. By pairs, fanin goes before `families:0`,
+    // `families:0` before `program`, and `program` ties with fanin.
+    let mut program = lumped(Kind::Program { fan_in: false }, 360);
+    program.costliest = [(1 << 28, 1000), (1 << 29, 2330)];
+    let mut fanin = lumped(Kind::Program { fan_in: true }, 740);
+    fanin.costliest = [(1 << 28, 1000), (1 << 29, 2264)];
+    let mut families = lumped(Kind::Families { search: false }, 380);
+    families.lumped = false;
+    let mut race = [program, fanin, families];
+    assert!(race.iter().all(|t| t.key(34.0) == race[0].key(34.0)));
+    assert!(race.iter().all(|t| t.doubt(34.0) == f64::INFINITY));
+    assert_eq!(super::trial::next(34.0, &race), Some(1));
+    race.swap(0, 2);
+    assert_eq!(super::trial::next(34.0, &race), Some(1));
+    // Without fanin's growth, the first lumped in order, `program`, is
+    // weighed, and `families:0` is further through.
+    race.swap(0, 2);
+    race[1].costliest[0].1 = 0;
+    assert_eq!(super::trial::next(34.0, &race), Some(2));
+}
+
+#[test]
+fn a_tie_of_lumped_compiles_goes_to_the_least_growth_of_its_costliest() {
+    // bb_tug_of_war_w16 at 2^22 units: `program`, its costliest component
+    // from 0.24 M to 0.56 M units as it spent 2^20.17 to 2^21.02, and
+    // `program:fanin`, from 0.49 M to 0.64 M over 2^20.47 to 2^21.13.
+    let grown = |kind, done, from: (f64, u64), to: (f64, u64)| {
+        let mut t = lumped(kind, done);
+        t.costliest = [
+            (2f64.powf(from.0) as u64, from.1),
+            (2f64.powf(to.0) as u64, to.1),
+        ];
+        t
+    };
+    let program = grown(
+        Kind::Program { fan_in: false },
+        380,
+        (20.17, 239_112),
+        (21.02, 563_797),
+    );
+    let fanin = grown(
+        Kind::Program { fan_in: true },
+        396,
+        (20.47, 494_085),
+        (21.13, 644_805),
+    );
+    let near = |g: Option<f64>, want: f64| g.is_some_and(|g| (g - want).abs() < 1e-3);
+    assert!(near(program.growth(), 1.456), "{:?}", program.growth());
+    assert!(near(fanin.growth(), 0.582), "{:?}", fanin.growth());
+    let mut race = [program, fanin];
+    assert_eq!(super::trial::next(34.0, &race), Some(1));
+    race.swap(0, 1);
+    assert_eq!(super::trial::next(34.0, &race), Some(0));
+    // Without a component finished at the record before, the order decides.
+    race[0].costliest[0].1 = 0;
+    assert_eq!(race[0].growth(), None);
+    race.swap(0, 1);
+    assert_eq!(super::trial::next(34.0, &race), Some(0));
+}
+
+/// A compile at `done` of 1000 rules at 2^30 units, its target raised to
+/// 2^31, lumped at that attempt.
+fn lumped(kind: Kind, done: usize) -> Trial {
+    let mut t = Trial::new(kind);
+    (t.target, t.spent) = (1 << 30, 1 << 30);
+    t.record(false, Some((done, 1000)));
+    t.target = 1 << 31;
+    t.lumped = true;
+    t
 }
 
 #[test]
@@ -2025,9 +2422,12 @@ fn a_lost_query_step_counts_to_where_the_steps_left_take_it() {
     let mut program = Trial::new(Kind::Program { fan_in: false });
     program.target = 1 << 26;
     assert!(t.key(SOONER) > program.key(SOONER));
-    // No more than twice the doublings a trial without a projection counts.
+    // No more than twice the doublings a trial without a projection counts,
+    // though its finish is where its steps left take it.
     t.left = 400_000;
     assert_eq!(t.ahead(SOONER), 2.0 * PROJECTED_DOUBLINGS);
+    let reach = ((6_290_178u64 + 400_000 * 1_914_439) as f64).log2();
+    assert!((t.finish() - reach).abs() < 1e-9, "{}", t.finish());
     // A few steps left count no fewer than that many.
     t.left = 2;
     assert_eq!(t.ahead(SOONER), PROJECTED_DOUBLINGS);
@@ -2042,7 +2442,7 @@ fn a_lost_query_step_counts_to_where_the_steps_left_take_it() {
 }
 
 #[test]
-fn answers_finished_on_no_work_are_projected_where_the_trial_is() {
+fn answers_on_no_work_are_projected_where_the_trial_is() {
     // The walk finished in the first turn of 2^28 units, and `done` of its
     // `all` steps were finished at no work before the turn ended.
     let first_turn = |answering: bool, done: usize, all: usize| {
@@ -2059,9 +2459,33 @@ fn answers_finished_on_no_work_are_projected_where_the_trial_is() {
     assert!(close(t.projected(), 28.0), "{:?}", t.projected());
     t.target = 1 << 29;
     assert_eq!(t.ahead(SOONER), 0.0);
-    // No answer, or the walk's joins on no work, project nothing.
-    assert_eq!(first_turn(true, 0, 240).projected(), None);
+    // No answer yet: the turn ended where the walk did.
+    assert!(close(first_turn(true, 0, 240).projected(), 28.0));
+    // Answers that spent work and finished none are paced to no finish.
+    let mut t = first_turn(true, 0, 240);
+    t.evaluation.query_work = 1 << 26;
+    assert_eq!(t.projected(), Some(f64::INFINITY));
+    // The walk's joins on no work project nothing, but for a walk not
+    // begun: the compile finished at the turn's end.
     assert_eq!(first_turn(false, 105, 359).projected(), None);
+    assert!(close(first_turn(false, 0, 359).projected(), 28.0));
+}
+
+#[test]
+fn a_query_phase_not_begun_gets_a_turn_of_an_eighth_of_its_target() {
+    // nodice_coupon2-10-obs's `program:fanin`: its compile finished at
+    // 2.07 M units in a first turn of 2^20; 2^21 would leave 27 K units.
+    let mut t = Trial::new(Kind::Program { fan_in: true });
+    (t.target, t.spent) = (1 << 20, 2_071_205);
+    t.record(true, Some((0, 9)));
+    assert!(t.target_floor() > 1 << 21 && t.target_floor() <= 1 << 22);
+    assert!(close(t.projected(), (2_071_205f64).log2()));
+    // A compile that ran as far past its turn is raised to the next
+    // doubling.
+    let mut c = Trial::new(Kind::Program { fan_in: true });
+    (c.target, c.spent) = (1 << 20, 2_071_205);
+    c.record(false, Some((88, 96)));
+    assert_eq!(c.target_floor(), 2_071_206);
 }
 
 #[test]

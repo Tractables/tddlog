@@ -1190,16 +1190,20 @@ impl TddBackend<'_> {
 
     /// Search for a global vtree on which `members` are smaller, sweeping
     /// until a sweep keeps no move, then running `restarts`, their seed
-    /// mixed with the members' sizes so that each search draws its
-    /// own. The members must be every live formula; they keep their
-    /// functions, and afterwards the backend's home is the one their
-    /// projections are of.
+    /// mixed with `pairs`, the members' [`search_size`](Self::search_size)
+    /// summed, so that each search draws its own. The members must be every
+    /// live formula; they keep their functions, and afterwards the backend's
+    /// home is the one their projections are of.
     pub(crate) fn restructure(
         &self,
         members: &mut [&mut Tdd],
+        pairs: usize,
         restarts: PoolRestarts,
     ) -> Result<PoolSearchStats, CompileError> {
-        let pairs: usize = members.iter().map(|m| self.search_size(m)).sum();
+        if cfg!(any(test, debug_assertions)) {
+            let read: usize = members.iter().map(|m| self.search_size(m)).sum();
+            assert_eq!(pairs, read, "the seed's pairs differ from the members'");
+        }
         // No sweep or work limit: the library's default of four sweeps stops
         // the searches of the random graphs while they still gain, and the
         // compile's schedule, not a budget, bounds what searching costs.
