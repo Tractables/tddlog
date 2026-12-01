@@ -606,22 +606,35 @@ pub(super) fn spread_sides<V: Value, const LV: bool, const RV: bool>(
     let (mut lc, mut rc) = (beside(of_l)?, beside(of_r)?);
     let level = f.level(p);
     let mut walked = 0;
-    // A pair of coefficient `k` spreads `k` times its context; the loop
-    // without coefficients is apart, so that no other pair multiplies.
-    let counted = has_copies(f);
-    for (i, &context) in column.iter().enumerate().take(level.nodes().len()) {
-        if context.is_zero() {
-            continue;
-        }
-        if counted {
-            for (pair, k) in level.node_pairs(i) {
-                walked += 1;
-                spread_pair(ld, rd, &mut lc, &mut rc, context * copies(k), pair);
+    // A stored level without coefficients is read as slices of its pairs.
+    // Otherwise a pair of coefficient `k` spreads `k` times its context; the
+    // loop without coefficients is apart, so that no other pair multiplies.
+    if let Some(slices) = level.pair_slices() {
+        for (pairs, &context) in slices.iter().zip(column) {
+            if context.is_zero() {
+                continue;
             }
-        } else {
-            for (pair, _) in level.node_pairs(i) {
-                walked += 1;
+            walked += pairs.len();
+            for &pair in pairs {
                 spread_pair(ld, rd, &mut lc, &mut rc, context, pair);
+            }
+        }
+    } else {
+        let counted = has_copies(f);
+        for (i, &context) in column.iter().enumerate().take(level.nodes().len()) {
+            if context.is_zero() {
+                continue;
+            }
+            if counted {
+                for (pair, k) in level.node_pairs(i) {
+                    walked += 1;
+                    spread_pair(ld, rd, &mut lc, &mut rc, context * copies(k), pair);
+                }
+            } else {
+                for (pair, _) in level.node_pairs(i) {
+                    walked += 1;
+                    spread_pair(ld, rd, &mut lc, &mut rc, context, pair);
+                }
             }
         }
     }
@@ -1298,9 +1311,16 @@ pub(super) fn level_up<V: Value>(
             let value =
                 |p: tididi::diagram::ChildPair| side(lc, ld, p.left) * side(rc, rd, p.right);
             let (level, mut walked) = (f.level(t), 0);
-            // A pair of coefficient `k` counts `k` times; the loop without
-            // coefficients is apart, so that no other pair multiplies.
-            if has_copies(f) {
+            // A stored level without coefficients is read as slices of its
+            // pairs. Otherwise a pair of coefficient `k` counts `k` times;
+            // the loop without coefficients is apart, so that no other pair
+            // multiplies.
+            if let Some(slices) = level.pair_slices() {
+                for (pairs, o) in slices.iter().zip(out.iter_mut()) {
+                    walked += pairs.len();
+                    *o = pairs.iter().map(|&p| value(p)).sum();
+                }
+            } else if has_copies(f) {
                 for (i, o) in out.iter_mut().enumerate().take(level.nodes().len()) {
                     walked += level.pair_count_at(i);
                     *o = level.node_pairs(i).map(|(p, k)| value(p) * copies(k)).sum();
