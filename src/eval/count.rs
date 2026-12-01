@@ -873,7 +873,7 @@ pub(super) fn filled<T: Clone>(n: usize, x: T) -> Result<Vec<T>, tididi::Operati
 }
 
 /// An empty vector with room for `n` items, as [`filled`] allocates.
-fn reserved<T>(n: usize) -> Result<Vec<T>, tididi::OperationError> {
+pub(super) fn reserved<T>(n: usize) -> Result<Vec<T>, tididi::OperationError> {
     #[cfg(test)]
     tests::grant()?;
     let mut v = Vec::new();
