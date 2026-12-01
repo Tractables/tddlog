@@ -99,6 +99,14 @@ pub enum CompileError {
     /// Moving a formula within the home failed for a reason other than its
     /// shape.
     Transport(tididi::restructure::TransportError),
+    /// A join of an evidence walk that put items off spent `work` units,
+    /// past what the walk allows it beside the `before` its joins spent
+    /// until then (`query::walk`): the query phase starts over putting
+    /// nothing off.
+    Outpaced {
+        work: u64,
+        before: u64,
+    },
 }
 
 impl fmt::Display for CompileError {
@@ -125,6 +133,10 @@ impl fmt::Display for CompileError {
             ),
             CompileError::EmptyScope => write!(f, "a projected scope holds no variable"),
             CompileError::Transport(e) => write!(f, "moving a formula failed: {e}"),
+            CompileError::Outpaced { work, before } => write!(
+                f,
+                "a join of the walk spent {work} work units, past its share beside the {before} the walk's joins spent before it"
+            ),
         }
     }
 }

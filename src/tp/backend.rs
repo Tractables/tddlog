@@ -182,6 +182,9 @@ pub(crate) struct TddBackend<'a> {
     /// How far past the turn's end a step stopped at the run's stop ran
     /// ([`TddBackend::stopped_past_turn`]).
     past_turn: Cell<u64>,
+    /// The run's stop past which the attempt goes on from the walk's last
+    /// join that sums out its whole scope ([`TddBackend::run_on_to`]).
+    run_on: Cell<Option<u64>>,
 }
 
 /// When a minimization between operations runs tididi's full plan, and
@@ -286,6 +289,7 @@ impl<'a> TddBackend<'a> {
             ended_before: Cell::new(0),
             cut_rest: Cell::new(None),
             past_turn: Cell::new(0),
+            run_on: Cell::new(None),
         }
     }
 
@@ -1120,7 +1124,7 @@ impl TddBackend<'_> {
     /// in work units, past the turn's end, is the guard against one
     /// operation that runs far past it, and loses that operation.
     pub(crate) fn pause(&self) -> Result<(), CompileError> {
-        if self.turn_over() {
+        if self.turn_over() && self.run_on.get().is_none() {
             return Err(self.end_turn());
         }
         Ok(())
@@ -1132,19 +1136,29 @@ impl TddBackend<'_> {
         self.ends_before.set(true);
     }
 
+    /// Whether the turn ends before a step that would carry it past its
+    /// end ([`Self::end_turn_before`]).
+    pub(crate) fn ends_turn_before(&self) -> bool {
+        self.ends_before.get()
+    }
+
     /// The stop of [`Self::pause`] before a step estimated to cost `work`
     /// units, where the turn ends before such steps
     /// ([`Self::end_turn_before`]), the step would carry it past its end
     /// and the backend has kept a step since it began, so that an
-    /// attempt's first step always runs. The estimate is what the turn is
-    /// charged for the step ([`Self::ended_before`]).
-    pub(crate) fn pause_before(&self, work: u64) -> Result<(), CompileError> {
-        let past = self
-            .turn_end
-            .get()
-            .is_some_and(|at| self.work_units().saturating_add(work) > at);
-        if past && self.ends_before.get() && self.kept_at.get() > self.began_at {
-            self.ended_before.set(work);
+    /// attempt's first step always runs. The turn is charged for the step
+    /// ([`Self::ended_before`]) the larger of `least` and the rest of the
+    /// turn, not an estimate that may be far past what the step takes.
+    pub(crate) fn pause_before(&self, work: u64, least: u64) -> Result<(), CompileError> {
+        let Some(at) = self.turn_end.get() else {
+            return Ok(());
+        };
+        let now = self.work_units();
+        if now.saturating_add(work) > at
+            && self.ends_before.get()
+            && self.kept_at.get() > self.began_at
+        {
+            self.ended_before.set(least.max(at.saturating_sub(now)));
             return Err(self.end_turn());
         }
         Ok(())
@@ -1168,6 +1182,33 @@ impl TddBackend<'_> {
     pub(crate) fn stopped_past_turn(&self, past: u64) {
         self.cut_rest.set(Some(0));
         self.past_turn.set(past);
+    }
+
+    /// Moves the run's stop to `stop` for the rest of the attempt, from the
+    /// walk's last join that sums out its whole scope on: the turn ends at
+    /// no later step ([`Self::pause`]), and each later operation runs under
+    /// [`Self::running_on`]. Such a join stopped at the run's stop is done
+    /// again in the trial's next attempt, unchanged and at exactly the work
+    /// it would have taken to finish (uai_2rta: 8 293 053 347 units, of
+    /// which 6.997 G were lost at the stop, 36% of the run's instructions),
+    /// so the attempt gives it the room its redo would have had.
+    pub(crate) fn run_on_to(&self, stop: u64) {
+        if self.run_on.get().is_none() {
+            self.run_on.set(Some(stop));
+        }
+    }
+
+    /// The run's stop moved by [`Self::run_on_to`], for as long as the
+    /// scope lives; `None` where it was not moved.
+    pub(crate) fn running_on(&self) -> Option<tididi::limits::LimitScope<'_>> {
+        self.run_on.get().map(|stop| {
+            self.engine.limits().edit(|c| {
+                let rules = c
+                    .stop_rules()
+                    .with_unconditional(Some(StopAt::WorkUnits(stop)));
+                c.with_stop_rules(rules)
+            })
+        })
     }
 
     /// What [`Self::stopped_past_turn`] recorded, 0 where it was not called.

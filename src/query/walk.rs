@@ -47,6 +47,24 @@
 //! formulas of 2rta, 1vfy and 1a7w held 4.85e9, 2.79e9 and 586 M pairs
 //! with put-offs, 274 M, 203 M and 34 M without).
 //!
+//! Such a walk is also started over where a join that does not sum out
+//! its whole scope has spent [`OUTPACE`] times the work units of the
+//! walk's joins before it (`CompileError::Outpaced`). A capped join
+//! reads the pairs in flight, and one that sums out stays under its cap
+//! while its work grows (Ihler's BN_75 under `families`: about eighty
+//! nodes of a spine each put off a 16-pair factor beside a largest
+//! charged 66 K pairs, and where the factors passed 1/32 of it the batch
+//! of their products and its given-up chain made a node's last join of
+//! 3.89 M and 307 K pairs, refused memory after 1.89 G units, 96 times
+//! the walk's 19.7 M before it; walked without put-offs, the factors meet
+//! the largest at their nodes, 29 M units). An uncapped join is no
+//! different (1b2v of the PR set under `families`: a join of 48 K and
+//! 379 K pairs took 1.75 G units, 112 times the walk's 15.7 M before it,
+//! and its walk 3.34 G units with a last join of 256 K and 114 M pairs;
+//! without put-offs the walk takes 0.79 G units, its largest formula
+//! 38 M pairs). Among the other walks of the 87 screened instances that
+//! answer with items put off, no join passed 21 times.
+//!
 //! A join also walks every level of the scope it is built on, the union
 //! of its operands', whatever their pairs: a factor of a few pairs joined
 //! into a result over hundreds of variables pays for all of them. The
@@ -75,7 +93,18 @@
 //! given up as below). Where one variable stays open past the parent, a
 //! result over it is made further up in any case, and the pair test
 //! decides. The counts are taken once, when the observations are placed
-//! (`open_counts`).
+//! (`open_counts`). Rule P puts off `n` items of `rest` pairs beside a
+//! largest charged `c` where `rest <= c`, or where `n` joins into the
+//! largest, `n c`, cost no more than [`PUT_OFF_BELOW`] times `rest`: a
+//! batch whose joins are given up puts each item into the largest, a join
+//! that walks it (Ihler's BN_125
+//! under `families:0`: 16 391 factors of 1.84 M pairs put off beside a
+//! largest charged 1.23 M went into it one at a time; it grew to 3.93 M
+//! pairs at the root and the last join was refused memory, where the
+//! walk's largest formula without the put-off holds 627 K; BN_28's five
+//! of 14.4 M pairs beside 8.1 M, passed, make a last join of 3 times
+//! fewer instructions; DBN_11's and 1jer's many small items, rest under
+//! `c`, passed, half the walk's instructions).
 //!
 //! The test reads a summing join's result at the pairs it has before the
 //! full pass that `finish_join` runs on it ([`SETTLE_NODES`]), not after.
@@ -122,6 +151,27 @@
 //! pairs as their description can finish past the cap, and gives its batch
 //! up after the join instead (`EvidenceWalk::finish_join`).
 //!
+//! A summing join of the batch whose cap is the charge, not its floor, and
+//! whose target the full pass took to at most the pairs the charge reads
+//! over [`JUDGED_FLIGHT`], is judged on its result instead: its pairs in
+//! flight run to [`JUDGED_FLIGHT`] times the charge, and past the cap the
+//! join is given up after its full pass where its result holds more than
+//! the charge over [`JUDGED_RESULT`]. The pass folds what the cap counts in
+//! flight, and the target's fold is the walk's guess at the join's
+//! (uai_1bxv: a join of 8 592 and 98 776 pairs beside a
+//! 307 540-pair target charged 2.62 M held 4.78 M pairs in flight for a
+//! result of 483 K; given up at the cap, its operands took the target to
+//! 14.5 M pairs and the walk's last join to 202 G instructions of the run's
+//! 244 G, where kept the run takes 68 G). Results about the charge are
+//! given up as the cap would have: kept, the batch's next join reads them
+//! and is given up in turn, the operand growing the target further (uai_1jer:
+//! 2.08 M pairs beside a 1.95 M-pair target, kept, then 2.08 M x 26 035
+//! given up at 8.6 M in flight, peak memory 4.5 times; pedigree51 and
+//! pedigree44 took 4.9 and 1.5 times the instructions). Where the target
+//! was not folded, the joins let through ran on to twice the charge and
+//! were stopped there (pedigree51: 1.03 M x 997 K pairs beside a target of
+//! 59.3 M pairs before its pass and after, 3.7 G instructions more).
+//!
 //! Where the walk sums out, a join past its cap gives up that join, not
 //! its batch (rule J): the cap compares one join with the target-side
 //! joins it saves and says nothing of the others. Its two operands, or its
@@ -158,6 +208,40 @@
 //! aside to meet its other items smallest first, those items are conjoined
 //! first, and their product goes into the target before the batch's
 //! operands: the chain is the node's last joins, and at the root the walk's.
+//!
+//! The cap reads a conjunction's output before it is reduced, which can
+//! hold tens of times the pairs of its result, and the chain's joins into
+//! the target hold as many more of their own (uai_bn_115 under
+//! `families:0`: the 16 K-pair operands of a batch beside a 262 K-pair
+//! target held 2.1 M pairs in flight against a cap of 1.3 M, for products
+//! of 31 K; the chain took its 31 items into the target one at a time,
+//! each join holding 16 M to 150 M pairs in flight). So in a summing walk
+//! the chain measures what its last join into the target held in flight and
+//! the work it took, per item it took (a merge's product stands for the
+//! items merged). Where that join held `CHAIN_FROM` pairs in flight, the
+//! chain merges its two smallest items before its next join into the
+//! target, capped at that cost times the items the two stand for, the joins
+//! into the target the merge saves; their product goes back into the chain.
+//! Below that a merge saves little and moves the walk off its course: merged
+//! in chains whose targets held 600 to 2 K pairs, uai_bn_75's walk read
+//! other plan sizes from there on and took 1.2 times the instructions (3.6
+//! times without the work cap). The work cap matters where the operands
+//! share few variables: there a merge of 167 K and 635 K pairs held 3.6 M
+//! in flight, under its 7.8 M cap, but took 1.08 G units against the 3.9 M
+//! of the join into the target before it. A merge stopped at its cap puts
+//! its two items back, and the chain merges again only once a join into the
+//! target costs more than twice that cap per item in both measures, so the
+//! merges stopped cost about as much as two joins into the target. A
+//! product of
+//! more than twice its operands' pairs ends the chain's merging: its items
+//! share few variables, and further merges multiply (uai_pedigree51: 94 K
+//! and 118 K pairs made 10.5 M, and the merges after it took 1.45 times
+//! the base's instructions). A product
+//! that meets the target with the other items
+//! already in sums out what they all read: after two of the items, the
+//! other 29, merged, met the target in one join that summed 30 K
+//! variables, which each join of the chain had kept open for the items
+//! still to come (the run in 0.48 of the chain's instructions).
 //!
 //! A result that meets a target is minimized in full off the schedule
 //! (see `EvidenceWalk::run`) where that costs less than the join it
@@ -299,6 +383,22 @@ const SETTLE_GROWTH: usize = 16;
 const DEFER_FROM: usize = 40_000;
 const DEFER_GROWTH: u64 = 4;
 
+/// A summing join of a batch capped at the target's charge, where the
+/// target's full pass took it to this many times fewer pairs, runs to this
+/// many times the charge in pairs in flight, and past the cap is given up
+/// where its result holds more than the charge over `JUDGED_RESULT` (see
+/// the module documentation).
+const JUDGED_FLIGHT: u64 = 2;
+const JUDGED_RESULT: u64 = 2;
+
+/// A summing chain merges its items only after a join into its target held
+/// this many pairs in flight (see the module documentation). uai_1jer's
+/// first such join held 1.95 M, uai_1b2v's 1.69 M. uai_pedigree40's held
+/// 1.42 M under `families:0`, before the trial's last join, which the run's
+/// stop cut either way: the merge took the same work, but the join it fed
+/// took 7.4 G instructions against 6.1 G for the base's.
+const CHAIN_FROM: u64 = 1_500_000;
+
 /// A given-up batch's operand of which fewer than 1/APART_BELOW of the
 /// variables are its target's joins the target after the others
 /// ([`chain_order`]). Between the 1/16 that two of
@@ -311,6 +411,13 @@ const APART_BELOW: usize = 10;
 /// the 1/112 of noisyor240_360's largest operand and over the 1/29 of
 /// several_readers_of_one_variable's smallest.
 const SMALL_BELOW: usize = 64;
+
+/// A join of a walk that may start over putting nothing off, unless it
+/// sums out its whole scope, is refused once it has spent `OUTPACE` times what the walk's joins spent
+/// before it, and at least `OUTPACE` times `OUTPACE_FROM`, and the walk
+/// starts over (see the module documentation).
+const OUTPACE: u64 = 32;
+const OUTPACE_FROM: u64 = 1 << 22;
 
 /// The most variables the factors a node conjoins among themselves may hold
 /// for their joins to share the scope over all of them (see
@@ -390,12 +497,17 @@ enum JoinScope {
 /// narrowed (`SumOut::collapse`), and whether it was reduced since: the
 /// walk resumes from it rather than joining again, as the join spent its
 /// operands. A capped join of a batch keeps the batch and its cap
-/// (`EvidenceWalk::finish_join`).
+/// (`EvidenceWalk::finish_join`), and a join of a chain what it cost
+/// (`EvidenceWalk::chained`).
 struct PendingFormula {
     formula: Formula,
     collapse: bool,
     reduced: bool,
     capped: Option<(usize, u64)>,
+    /// A batch's summing join past its cap: the target's charge and the
+    /// operands, given up after all where its result is past the charge.
+    judged: Option<(u64, Part, Part)>,
+    cost: Cost,
 }
 
 /// A child's put-off factors conjoined among themselves into `product`,
@@ -557,6 +669,38 @@ fn merge(vars: &mut Vec<VarId>, x: &[VarId], y: &[VarId]) {
     vars.extend_from_slice(&y[j..]);
 }
 
+/// A join's cost: the pairs it held in flight and the work units it took.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct Cost {
+    flight: u64,
+    work: u64,
+}
+
+impl Cost {
+    const ALL: Self = Cost {
+        flight: u64::MAX,
+        work: u64::MAX,
+    };
+
+    fn times(self, n: u64) -> Self {
+        Cost {
+            flight: self.flight.saturating_mul(n),
+            work: self.work.saturating_mul(n),
+        }
+    }
+
+    fn per(self, n: u64) -> Self {
+        Cost {
+            flight: self.flight / n,
+            work: self.work / n,
+        }
+    }
+
+    fn past_twice(self, other: Self) -> bool {
+        self.flight > other.flight.saturating_mul(2) && self.work > other.work.saturating_mul(2)
+    }
+}
+
 /// Of a vtree node's variables, those a factor above the node reads, which
 /// a result made at the node keeps (`open`), and among them those that no
 /// factor above the node's parent reads (`closed_above`), which the
@@ -675,10 +819,25 @@ pub(super) struct EvidenceWalk {
     /// [`DEFER_GROWTH`]).
     pub(super) defer_from: usize,
     pub(super) defer_growth: u64,
+    /// The largest work per operand pair of a join the walk has finished,
+    /// and the largest operand pairs of such a join, neither counting a
+    /// join that sums out its whole scope (`EvidenceWalk::join_estimate`).
+    pace: (f64, usize),
     pending: Option<PendingFormula>,
     /// A batch whose capped join made more pairs than its cap, to be given
     /// up before the next join (`EvidenceWalk::finish_join`).
     give_up: Option<usize>,
+    /// Per chain of a summing walk, by the chain's slot, per item the chain
+    /// was given: the cost of its last join into the target where that join
+    /// held `CHAIN_FROM` pairs in flight, and the cap its last merge of
+    /// two items was stopped at. The chain each planned join of a chain
+    /// fills a slot for, until its result is reduced, with the cap where it
+    /// merges two items, and the items the join's other operand or product
+    /// stands for; and those of each merge's product (one where absent;
+    /// [`EvidenceWalk::split_chain`]).
+    chain_reach: FxHashMap<usize, (Cost, Cost)>,
+    chain_of: FxHashMap<usize, (usize, Option<Cost>, u64)>,
+    chain_items: FxHashMap<usize, u64>,
     /// When a join's result is minimized in full rather than pruned.
     full: FullSchedule,
     /// Whether the last full minimization freed a pair, and the pairs of
@@ -703,6 +862,11 @@ pub(super) struct EvidenceWalk {
     /// (module doc; [`EvidenceWalk::put_nothing_off`]).
     put_off: bool,
     pub(super) put_offs: usize,
+    /// Whether the walk holds formulas taken from the compile
+    /// ([`EvidenceWalk::take_last_reads`]).
+    pub(super) took: bool,
+    /// The work units the walk's joins have spent, each attempt counted.
+    join_work: u64,
     /// In a walk that sums out, [`Open`] per vtree node, filled once the
     /// observations are placed.
     open: Vec<Open>,
@@ -771,8 +935,12 @@ impl EvidenceWalk {
             spans: Vec::new(),
             defer_from: DEFER_FROM,
             defer_growth: DEFER_GROWTH,
+            pace: (0.0, 0),
             pending: None,
             give_up: None,
+            chain_reach: FxHashMap::default(),
+            chain_of: FxHashMap::default(),
+            chain_items: FxHashMap::default(),
             full: FullSchedule::default(),
             full_freed: true,
             full_due_on: 0,
@@ -782,6 +950,8 @@ impl EvidenceWalk {
             sum_out: None,
             put_off: true,
             put_offs: 0,
+            took: false,
+            join_work: 0,
             open: Vec::new(),
             completed_joins: 0,
             #[cfg(test)]
@@ -813,7 +983,7 @@ impl EvidenceWalk {
     /// read ([`Self::mark_last_reads`]) is still to come, to negate or
     /// join in place of a copy. A read that fails may have consumed its
     /// formula, and the walk cannot go on after an error.
-    pub(super) fn take_last_reads(&mut self, compiled: &mut Compiled) -> bool {
+    pub(super) fn take_last_reads(&mut self, compiled: &mut Compiled) {
         for i in self.next_observed..self.observed.len() {
             if !self.last_reads[i] {
                 continue;
@@ -823,7 +993,7 @@ impl EvidenceWalk {
                 self.taken.insert(i, Arc::unwrap_or_clone(f));
             }
         }
-        !self.taken.is_empty()
+        self.took |= !self.taken.is_empty();
     }
 
     /// The joins sum out what no later join reads, under the facts'
@@ -833,9 +1003,10 @@ impl EvidenceWalk {
     }
 
     /// Whether a walk that puts nothing off may start over in place of
-    /// this one (module doc): it sums out and has put items off.
+    /// this one (module doc): it sums out, has put items off, and holds no
+    /// formula taken from the compile.
     pub(super) fn walks_again(&self) -> bool {
-        self.sum_out.is_some() && self.put_offs > 0
+        self.sum_out.is_some() && self.put_offs > 0 && !self.took
     }
 
     /// The nodes holding observations or results, and the slots holding
@@ -1440,16 +1611,20 @@ impl EvidenceWalk {
     }
 
     /// Whether `node`, below the root, passes its largest item, `main`, up
-    /// and puts off the others, `rest` pairs: where its parent's step sums
-    /// out every variable a step here would leave open (rule P), or where
-    /// the others weigh little beside `main` (see the module doc).
-    fn puts_off(&self, node: VtreeIdx, rest: usize, main: usize) -> bool {
+    /// and puts off the others, `count` items of `rest` pairs: where its
+    /// parent's step sums out every variable a step here would leave open
+    /// and the items are not many small ones that outweigh `main` (rule P),
+    /// or where they weigh little beside `main` (see the module doc).
+    fn puts_off(&self, node: VtreeIdx, rest: usize, count: usize, main: usize) -> bool {
+        let charged = self.charged(main);
         self.put_off
-            && (self
-                .open
-                .get(node.idx())
-                .is_some_and(|o| o.open > 0 && o.closed_above == o.open)
-                || PUT_OFF_BELOW * rest < self.charged(main))
+            && ((rest <= charged
+                || count.saturating_mul(charged) <= PUT_OFF_BELOW.saturating_mul(rest))
+                && self
+                    .open
+                    .get(node.idx())
+                    .is_some_and(|o| o.open > 0 && o.closed_above == o.open)
+                || PUT_OFF_BELOW * rest < charged)
     }
 
     /// What the put-off test charges slot `id`: its plan pairs, and
@@ -1528,7 +1703,8 @@ impl EvidenceWalk {
             } else {
                 let rest = others.iter().sum::<usize>()
                     + children.iter().map(|b| b.put_off_size).sum::<usize>();
-                self.puts_off(node, rest, main)
+                let count = others.len() + children.iter().map(|b| b.put_off.len()).sum::<usize>();
+                self.puts_off(node, rest, count, main)
             };
         if kept { Vec::new() } else { waiting }
     }
@@ -1605,9 +1781,17 @@ impl EvidenceWalk {
                     }
                 };
                 if self.pending.is_none() {
-                    // A join reads every pair of its operands at least once,
-                    // at about a unit each.
-                    backend.pause_before((self.slot_pairs[a] + self.slot_pairs[b]) as u64)?;
+                    let pairs = (self.slot_pairs[a] + self.slot_pairs[b]) as u64;
+                    let whole = self
+                        .sum_out
+                        .as_ref()
+                        .is_some_and(|so| so.would_sum_whole(a, b));
+                    let estimate = if whole {
+                        pairs
+                    } else {
+                        self.join_estimate(pairs)
+                    };
+                    backend.pause_before(estimate, pairs)?;
                     // A join rescheduled makes a slot; a batch given up
                     // takes its own room (`EvidenceWalk::unbatch`).
                     self.room(1)?;
@@ -1724,10 +1908,34 @@ impl EvidenceWalk {
     /// Splits the front join, a chain, into the join of its target with its
     /// smallest item and the chain of their product with the other items.
     /// A waiting item is joined first, and the order taken on its size.
+    /// In a summing walk, once a join into the target has cost more than
+    /// twice per item what the chain's last merge was stopped at (nothing at
+    /// first), the two smallest items are merged first instead, capped at
+    /// that join's cost per item times the items the two stand for, and
+    /// their product goes back into the chain (module documentation).
     fn split_chain(&mut self) {
         let Some(Join::Chain(target, mut items, out)) = self.joins.pop_front() else {
             unreachable!("the front join is a chain");
         };
+        if self.sum_out.is_some()
+            && items.len() > 1
+            && let Some(&(reach, stopped)) = self.chain_reach.get(&out)
+            && reach.past_twice(stopped)
+        {
+            let mut by_size = items.clone();
+            by_size.sort_by_key(|&id| self.plan_size(id));
+            let (x, y) = (by_size[0], by_size[1]);
+            if !self.waiting.contains_key(&x) && !self.waiting.contains_key(&y) {
+                let made = self.slot(None, 0);
+                items.retain(|&id| id != x && id != y);
+                items.push(made);
+                let n = self.items_of(x) + self.items_of(y);
+                self.chain_of.insert(made, (out, Some(reach.times(n)), n));
+                self.joins.push_front(Join::Chain(target, items, out));
+                self.joins.push_front(Join::Two(x, y, made));
+                return;
+            }
+        }
         let (smallest, _) = items
             .iter()
             .enumerate()
@@ -1744,8 +1952,50 @@ impl EvidenceWalk {
             self.joins.push_front(Join::Two(target, item, out));
         } else {
             let made = self.slot(None, 0);
+            self.chain_of.insert(made, (out, None, self.items_of(item)));
             self.joins.push_front(Join::Chain(made, items, out));
             self.joins.push_front(Join::Two(target, item, made));
+        }
+    }
+
+    /// The items of its chain that slot `id` stands for.
+    fn items_of(&self, id: usize) -> u64 {
+        self.chain_items.get(&id).copied().unwrap_or(1)
+    }
+
+    /// Puts back into the front join, its chain's, the two operands of the
+    /// chain's merge into `out`, stopped at its cap.
+    fn unmerge(&mut self, out: usize, operands: [usize; 2]) {
+        let (chain, at, n) = self.chain_of.remove(&out).expect("a merge of a chain");
+        let Some(Join::Chain(_, items, _)) = self.joins.front_mut() else {
+            unreachable!("a chain's merge precedes the chain");
+        };
+        items.retain(|&id| id != out);
+        items.extend(operands);
+        self.chain_reach.entry(chain).or_default().1 = at.unwrap_or_default().per(n);
+    }
+
+    /// Records a chain's join into `out`, of operands of `pairs` pairs, that
+    /// cost `cost` and reduced to `size` pairs. A join into the target sets
+    /// the chain's cost per item where it held `CHAIN_FROM` pairs in
+    /// flight, and none otherwise; a merge's product of more than twice its
+    /// operands' pairs ends the chain's merging.
+    fn chained(&mut self, out: usize, cost: Cost, pairs: usize, size: usize) {
+        match self.chain_of.remove(&out) {
+            Some((chain, None, n)) => {
+                self.chain_reach.entry(chain).or_default().0 = if cost.flight >= CHAIN_FROM {
+                    cost.per(n)
+                } else {
+                    Cost::default()
+                };
+            }
+            Some((chain, Some(_), n)) => {
+                self.chain_items.insert(out, n);
+                if size > 2 * pairs {
+                    self.chain_reach.entry(chain).or_default().1 = Cost::ALL;
+                }
+            }
+            None => {}
         }
     }
 
@@ -1785,6 +2035,25 @@ impl EvidenceWalk {
         self.joins.push_front(Join::Two(a, b, into));
     }
 
+    /// The work a join of operands of `pairs` pairs, not one that sums out
+    /// its whole scope, is estimated to take: a unit per pair at least, as
+    /// it reads each pair once, and twice the walk's largest work per pair
+    /// (`pace`) scaled by how far `pairs` exceed the largest operands that
+    /// pace was seen on, as work per pair grows with the operands. A turn
+    /// that pays the search's rent ends before a join so estimated past its
+    /// end (`TddBackend::pause_before`).
+    /// uai_pedigree44's `families:0` began a join of 1.47 M and 8 K pairs at
+    /// 26 M units of its 200 M rent, after joins of at most 30 units per
+    /// pair on 178 K pairs, and lost 174 M units at the turn's end, 17% of
+    /// the run's instructions. On 87 instances no rent turn that finished
+    /// its walk would end before a join: the nearest, uai_bn_14's, reaches
+    /// 0.58 of the turn's end.
+    fn join_estimate(&self, pairs: u64) -> u64 {
+        let (per_pair, seen) = self.pace;
+        let grown = pairs as f64 / seen.max(1) as f64;
+        (pairs as f64 * (2.0 * per_pair * grown).max(1.0)) as u64
+    }
+
     /// Tries the front join, of slots `a` and `b` into `out`, and whether
     /// its result is pending: where it waits instead, or was planned anew,
     /// the walk goes on with the joins in front.
@@ -1804,7 +2073,7 @@ impl EvidenceWalk {
         // join, or on a join of a batch whose target is there to take its
         // operands instead, at the larger of the floor and what a join with the
         // target is charged.
-        let floor = self
+        let growth = self
             .defer_growth
             .saturating_mul((self.slot_pairs[a] + self.slot_pairs[b]) as u64);
         let batch = self
@@ -1823,11 +2092,24 @@ impl EvidenceWalk {
                 }
                 return Ok(false);
             }
-            Some(id) => floor.max(self.charged(self.batches[id].target) as u64),
-            None => floor,
+            Some(id) => growth.max(self.charged(self.batches[id].target) as u64),
+            None => growth,
         };
+        let merge = self.chain_of.get(&out).and_then(|&(_, at, _)| at);
+        let charge = batch
+            .map(|id| self.batches[id].target)
+            .filter(|&target| {
+                merge.is_none()
+                    && self.sum_out.is_some()
+                    && self.plan_size(target) as u64
+                        >= JUDGED_FLIGHT.saturating_mul(self.slot_pairs[target] as u64)
+            })
+            .map(|target| self.charged(target) as u64)
+            .filter(|&charge| charge > growth);
+        let floor = merge.map_or(floor, |at| at.flight);
         let cap = (!last
             && (batch.is_some()
+                || merge.is_some()
                 || self.slot_pairs[a] >= self.defer_from
                     && self.slot_pairs[b] >= self.defer_from
                     && self.last_joins.contains(&out)))
@@ -1861,13 +2143,38 @@ impl EvidenceWalk {
                         "join {a} + {b}: {met:?}, summed out, is a leaf"
                     );
                 }
+                let predicted = cfg!(any(test, debug_assertions)) && so.would_sum_whole(a, b);
                 so.begin(a, b, &fa.1, &fb.1);
-                so.sums(pairs)
+                let sums = so.sums(pairs);
+                if cfg!(any(test, debug_assertions)) && pairs > 0 {
+                    assert_eq!(
+                        predicted,
+                        sums == Some(true),
+                        "join {a} + {b}: sums out its whole scope"
+                    );
+                }
+                sums
             }
             None => None,
         };
+        let allowed = (self.walks_again() && sums != Some(true))
+            .then(|| OUTPACE.saturating_mul(self.join_work.max(OUTPACE_FROM)));
+        // Judged on its result rather than on its pairs in flight, which run to
+        // `JUDGED_FLIGHT` times the charge: past the cap, it is given up after
+        // all where its result passes `1 / JUDGED_RESULT` of the charge
+        // (`EvidenceWalk::finish_join`).
+        let judged = charge.filter(|_| cap.is_some() && sums.is_some());
+        let bound = judged.map_or(floor, |charge| {
+            let bound = JUDGED_FLIGHT.saturating_mul(charge);
+            cap.and_then(|outer| outer.after_pairs)
+                .map_or(bound, |(pairs, _)| bound.min(pairs))
+        });
+        let mut operands = None;
         let mut join = |fa, fb| match (&mut self.sum_out, weighted, sums) {
-            (Some(so), _, Some(_)) => so.and_marginalizing(backend, fa, fb),
+            (Some(so), _, Some(_)) => so.and_marginalizing(backend, fa, fb).map(|(f, pa, pb)| {
+                operands = Some((pa, pb));
+                f
+            }),
             (Some(so), true, None) => so.and_restoring(backend, fa, fb),
             _ => backend.and_restoring(fa, fb),
         };
@@ -1879,25 +2186,62 @@ impl EvidenceWalk {
         // in turn and built again each time).
         let whole = sums == Some(true);
         let run = backend.engine.limits().armed().stop_rules();
+        let rent = backend.ends_turn_before();
         let turn_cut = backend
             .turn_end()
-            .filter(|_| cap.is_none() && !whole && !last && run.after_pairs.is_none());
+            .filter(|_| cap.is_none() && !whole && (rent || !last) && run.after_pairs.is_none());
+        let w0 = backend.engine.limits().work_units();
+        let outpace =
+            allowed
+                .map(|units| w0.saturating_add(units))
+                .filter(|&at| match run.unconditional {
+                    None => true,
+                    Some(StopAt::WorkUnits(stop)) => at < stop,
+                    Some(StopAt::Time(_)) => false,
+                });
+        let sooner = |at: Option<StopAt>| match (at, outpace) {
+            (Some(StopAt::WorkUnits(w)), Some(o)) => Some(StopAt::WorkUnits(w.min(o))),
+            (None, Some(o)) => Some(StopAt::WorkUnits(o)),
+            (at, _) => at,
+        };
         let attempt = match cap {
             Some(outer) => {
+                let unconditional = match (merge, outer.unconditional) {
+                    (Some(at), None) => Some(StopAt::WorkUnits(w0.saturating_add(at.work))),
+                    (Some(at), Some(StopAt::WorkUnits(w))) => {
+                        Some(StopAt::WorkUnits(w.min(w0.saturating_add(at.work))))
+                    }
+                    (_, outer) => outer,
+                };
+                let unconditional = sooner(unconditional);
                 let _cap = backend.engine.limits().edit(|c| {
                     c.with_stop_rules(
                         StopRules::default()
-                            .with_unconditional(outer.unconditional)
-                            .with_after_pairs(Some((floor, StopAt::WorkUnits(0)))),
+                            .with_unconditional(unconditional)
+                            .with_after_pairs(Some((bound, StopAt::WorkUnits(0)))),
                     )
                 });
                 join(fa, fb)
             }
+            // The walk's last such join stopped at the run's stop is done
+            // again, unchanged, in the trial's next attempt, whose turn gives
+            // it at least four times the room it had (`Trial::target_floor`):
+            // it runs on to that at once (`TddBackend::run_on_to`), except in
+            // a turn that pays the search's rent, past which the searched
+            // layout is weighed.
             None if whole => {
+                if last
+                    && !rent
+                    && backend.in_turn()
+                    && let Some(StopAt::WorkUnits(stop)) = run.unconditional
+                {
+                    backend.run_on_to(w0.saturating_add(stop.saturating_sub(w0).saturating_mul(4)));
+                }
                 let _uncapped = backend.engine.limits().edit(|c| {
                     let stop = c.stop_rules().with_after_pairs(None);
                     c.with_output_node_cap(None).with_stop_rules(stop)
                 });
+                let _on = backend.running_on();
                 join(fa, fb)
             }
             // An uncapped join runs on past the turn's end to the run's stop,
@@ -1913,26 +2257,68 @@ impl EvidenceWalk {
             // begun at 160 M units and done alone at 282 M, was
             // cut at its turn's end at 268 M and did it again after a turn
             // each of `dynamic:minfill` and `closed`.
+            // A turn that pays the search's rent (`TddBackend::pause_before`)
+            // cuts any join at its end, the last included and whatever its
+            // size: past the rent the searched layout is weighed and may
+            // replace the one the join is on. uai_pedigree40's `families:0`
+            // began a join of 3.97 M and 189 K pairs at 59 M units of its
+            // 200 M rent, stayed within the floor and was lost at the run's
+            // stop at 400 M, a quarter of the run's instructions, before the
+            // searched layout answered.
             None => match turn_cut {
                 Some(end) => {
+                    let floor = if rent { 0 } else { floor };
                     let _past = backend.engine.limits().edit(|c| {
                         let stop = c
                             .stop_rules()
                             .with_after_pairs(Some((floor, StopAt::WorkUnits(end))));
-                        c.with_stop_rules(stop)
+                        c.with_stop_rules(stop.with_unconditional(sooner(stop.unconditional)))
+                    });
+                    join(fa, fb)
+                }
+                None if outpace.is_some() => {
+                    let _outpaced = backend.engine.limits().edit(|c| {
+                        let stop = c.stop_rules();
+                        c.with_stop_rules(stop.with_unconditional(sooner(stop.unconditional)))
                     });
                     join(fa, fb)
                 }
                 None => join(fa, fb),
             },
         };
+        let cost = Cost {
+            flight: backend.engine.limits().meters().pairs_in_flight,
+            work: backend.engine.limits().work_units() - w0,
+        };
+        let judged = judged
+            .filter(|_| cost.flight > floor)
+            .zip(operands)
+            .map(|(charge, (pa, pb))| (charge, pa, pb));
         if attempt.is_err()
             && let Some(so) = &mut self.sum_out
         {
             so.undo();
         }
+        if attempt.is_ok() && !whole && pairs > 0 {
+            self.pace = (
+                self.pace.0.max(cost.work as f64 / pairs as f64),
+                self.pace.1.max(pairs),
+            );
+        }
+        self.join_work = self.join_work.saturating_add(cost.work);
         let formula = match attempt {
             Ok(formula) => formula,
+            Err(refused)
+                if matches!(refused.0, CompileError::Tdd(OperationError::Stopped))
+                    && outpace.is_some_and(|at| backend.engine.limits().work_units() >= at) =>
+            {
+                let (_, fa, fb) = *refused;
+                self.restore_operands(a, b, fa, fb, None, backend)?;
+                return Err(CompileError::Outpaced {
+                    work: cost.work,
+                    before: self.join_work - cost.work,
+                });
+            }
             Err(refused)
                 if matches!(refused.0, CompileError::Tdd(OperationError::Stopped))
                     && cap.is_some_and(|outer| !reached(outer.unconditional, backend)) =>
@@ -1951,6 +2337,11 @@ impl EvidenceWalk {
                 };
                 self.restore_operands(a, b, fa, fb, Some(&scope), backend)?;
                 backend.kept();
+                if merge.is_some() {
+                    self.joins.pop_front();
+                    self.unmerge(out, [a, b]);
+                    return Ok(false);
+                }
                 if self.settle_operands(a, b, backend)? && batch.is_none() {
                     self.in_full.insert(out, None);
                     return Ok(false);
@@ -2027,6 +2418,8 @@ impl EvidenceWalk {
             collapse: marginal,
             reduced: false,
             capped: batch.filter(|_| cap.is_some()).map(|id| (id, floor)),
+            judged,
+            cost,
         });
         self.slots[a] = None;
         self.slots[b] = None;
@@ -2193,6 +2586,36 @@ impl EvidenceWalk {
     ) -> Result<(), CompileError> {
         let last = self.at_last_join();
         let pending = self.pending.as_mut().unwrap();
+        // Judged before the collapse, which drops summed-out variables from
+        // the walk for good, and after the full pass, which takes uai_1bxv's
+        // 4.78 M pairs in flight to 483 K.
+        if let Some((charge, ..)) = pending.judged {
+            let f = &mut pending.formula.0;
+            if self.sized_before_pass.remove(&out) {
+                self.plan_pairs.insert(out, backend.size(f));
+            }
+            backend.minimize(f, Reduce::Settled)?;
+            pending.reduced = true;
+            if JUDGED_RESULT.saturating_mul(backend.size(f) as u64) > charge {
+                let Some(PendingFormula {
+                    judged: Some((_, fa, fb)),
+                    capped: Some((id, _)),
+                    ..
+                }) = self.pending.take()
+                else {
+                    unreachable!("a judged join is a batch's")
+                };
+                self.plan_pairs.remove(&out);
+                self.in_full.remove(&out);
+                self.sum_out.as_mut().expect("a join summed out").undo();
+                self.restore_operands(a, b, fa, fb, None, backend)?;
+                backend.kept();
+                self.settle_operands(a, b, backend)?;
+                self.joins.pop_front();
+                return self.give_up_join(id, out, &[a, b]);
+            }
+            pending.judged = None;
+        }
         if pending.collapse {
             #[cfg(test)]
             if self.probe.stop_collapses && self.probe.stopped_at != Some(out) {
@@ -2253,9 +2676,13 @@ impl EvidenceWalk {
             so.commit(a, b, out, &pending.formula.1);
         }
         let PendingFormula {
-            formula, capped, ..
+            formula,
+            capped,
+            cost,
+            ..
         } = self.pending.take().unwrap();
         self.slots[out] = Some(Box::new(formula));
+        self.chained(out, cost, self.slot_pairs[a] + self.slot_pairs[b], size);
         self.slot_pairs[out] = size;
         self.shared.remove(&out);
         self.batch_of.remove(&out);
@@ -2314,7 +2741,8 @@ impl EvidenceWalk {
         };
         let rest = items.iter().map(|&(_, z)| z).sum::<usize>() - size
             + put_off.iter().map(|&(_, z, _)| z).sum::<usize>();
-        if node != tree.root() && self.puts_off(node, rest, items[largest].0) {
+        let count = items.len() - 1 + put_off.iter().map(|(f, _, _)| f.len()).sum::<usize>();
+        if node != tree.root() && self.puts_off(node, rest, count, items[largest].0) {
             self.pass_up(node, largest, rest, items, put_off);
             return;
         }
@@ -2548,15 +2976,16 @@ mod tests {
     }
 
     /// Rule P passes a node up where its parent sums out every variable it
-    /// leaves open, whatever the pairs say; otherwise, without open counts
+    /// leaves open, unless it puts off many small items that outweigh the
+    /// largest; otherwise, without open counts
     /// (a walk that does not sum out) and where nothing is open, the pair
     /// test decides, and a walk that puts nothing off passes nothing.
     #[test]
     fn a_node_whose_open_variables_its_parent_closes_passes_up() {
         let mut walk = walk_of(&[1000]);
         let node = VtreeIdx(0);
-        assert!(!walk.puts_off(node, 100, 0), "the pair test steps");
-        assert!(walk.puts_off(node, 10, 0), "the pair test passes");
+        assert!(!walk.puts_off(node, 100, 1, 0), "the pair test steps");
+        assert!(walk.puts_off(node, 10, 1, 0), "the pair test passes");
         walk.open = vec![
             Open {
                 open: 2,
@@ -2564,20 +2993,26 @@ mod tests {
             };
             3
         ];
-        assert!(walk.puts_off(node, 100, 0));
+        assert!(walk.puts_off(node, 100, 3, 0));
+        assert!(walk.puts_off(node, 5000, 160, 0));
+        assert!(walk.puts_off(node, 1000, 1000, 0));
+        assert!(!walk.puts_off(node, 5000, 161, 0), "many small items");
         walk.open[0].closed_above = 1;
         assert!(
-            !walk.puts_off(node, 100, 0),
+            !walk.puts_off(node, 100, 3, 0),
             "one variable stays open above"
         );
         walk.open[0] = Open::default();
-        assert!(!walk.puts_off(node, 100, 0), "nothing open");
+        assert!(!walk.puts_off(node, 100, 3, 0), "nothing open");
         walk.open[0] = Open {
             open: 2,
             closed_above: 2,
         };
         walk.put_nothing_off();
-        assert!(!walk.puts_off(node, 100, 0), "a walk that puts nothing off");
+        assert!(
+            !walk.puts_off(node, 100, 3, 0),
+            "a walk that puts nothing off"
+        );
     }
 
     /// Open counts on ((1 2) (3 (4 5))) with factors {1, 2} at (1 2),
@@ -2785,6 +3220,90 @@ mod tests {
         walk.joins.push_back(Join::Chain(4, vec![2, 0, 1], 8));
         walk.split_chain();
         assert_eq!(walk.joins.front(), Some(&Join::Two(4, 2, 9)));
+    }
+
+    fn summing_walk(pairs: &[usize]) -> EvidenceWalk {
+        let mut walk = walk_of(pairs);
+        let w = crate::eval::Probabilities {
+            pos: vec![0.5; 3],
+            neg: vec![0.5; 3],
+            one: vec![1.0; 3],
+        };
+        walk.sum_out = Some(SumOut::new(&tididi::Vtree::balanced(2), &w));
+        walk
+    }
+
+    fn cost(flight: u64, work: u64) -> Cost {
+        Cost { flight, work }
+    }
+
+    /// In a summing walk a chain merges its two smallest items, once it has
+    /// made a join into the target, capped at that join's cost per item
+    /// times the items the two stand for; a merge stopped puts them back,
+    /// and the chain merges again once a join into the target costs more
+    /// than twice that cap per item, in pairs in flight and in work.
+    #[test]
+    fn a_summing_chain_merges_its_smallest_items_under_its_last_join() {
+        let mut walk = summing_walk(&[50, 10, 30, 20, 1000, 0, 0, 0, 0]);
+        walk.joins.push_back(Join::Chain(4, vec![0, 1, 2, 3], 8));
+        walk.split_chain();
+        assert_eq!(walk.joins.pop_front(), Some(Join::Two(4, 1, 9)));
+        assert_eq!(walk.chain_of.remove(&9), Some((8, None, 1)));
+        walk.chain_reach.insert(8, (cost(500, 50), Cost::default()));
+        walk.split_chain();
+        assert_eq!(walk.joins.pop_front(), Some(Join::Two(3, 2, 10)));
+        assert_eq!(walk.chain_of.get(&10), Some(&(8, Some(cost(1000, 100)), 2)));
+        assert_eq!(walk.joins.front(), Some(&Join::Chain(9, vec![0, 10], 8)));
+        walk.unmerge(10, [3, 2]);
+        assert_eq!(
+            walk.chain_reach.get(&8),
+            Some(&(cost(500, 50), cost(500, 50)))
+        );
+        assert_eq!(walk.joins.front(), Some(&Join::Chain(9, vec![0, 3, 2], 8)));
+        walk.chain_reach.insert(8, (cost(1001, 100), cost(500, 50)));
+        walk.split_chain();
+        assert_eq!(walk.joins.pop_front(), Some(Join::Two(9, 3, 11)));
+        walk.chain_reach.insert(8, (cost(1001, 101), cost(500, 50)));
+        walk.chain_items.insert(2, 3);
+        walk.split_chain();
+        assert_eq!(walk.joins.pop_front(), Some(Join::Two(2, 0, 12)));
+        assert_eq!(walk.chain_of.get(&12), Some(&(8, Some(cost(4004, 404)), 4)));
+    }
+
+    /// A join into a chain's target sets the chain's cost per item only where
+    /// it held `CHAIN_FROM` pairs in flight. A merge's product reduced to
+    /// more than twice its operands' pairs ends its chain's merging; one of
+    /// twice or less leaves it merging.
+    #[test]
+    fn a_chain_merges_after_a_large_join_and_until_a_merge_multiplies() {
+        let mut walk = summing_walk(&[50, 10, 30, 20, 1000, 0, 0, 0, 0]);
+        walk.chain_of.insert(9, (8, None, 1));
+        walk.chained(9, cost(CHAIN_FROM - 1, 40), 0, 100);
+        assert_eq!(walk.chain_reach.get(&8), Some(&Default::default()));
+        walk.chain_of.insert(9, (8, None, 2));
+        walk.chained(9, cost(2 * CHAIN_FROM, 80), 0, 200);
+        assert_eq!(
+            walk.chain_reach.get(&8),
+            Some(&(cost(CHAIN_FROM, 40), Cost::default()))
+        );
+        walk.chain_of.insert(5, (8, Some(cost(802, 80)), 2));
+        walk.chained(5, cost(300, 30), 80, 160);
+        assert_eq!(walk.chain_items.get(&5), Some(&2));
+        assert_eq!(
+            walk.chain_reach.get(&8),
+            Some(&(cost(CHAIN_FROM, 40), Cost::default()))
+        );
+        walk.chain_of.insert(6, (8, Some(cost(802, 80)), 2));
+        walk.chained(6, cost(300, 30), 80, 161);
+        assert_eq!(
+            walk.chain_reach.get(&8),
+            Some(&(cost(CHAIN_FROM, 40), Cost::ALL))
+        );
+        assert!(walk.chain_of.is_empty());
+        walk.chain_reach.get_mut(&8).unwrap().0 = cost(u64::MAX, u64::MAX);
+        walk.joins.push_back(Join::Chain(4, vec![0, 1, 3], 8));
+        walk.split_chain();
+        assert_eq!(walk.joins.pop_front(), Some(Join::Two(4, 1, 9)));
     }
 
     /// A chain takes its items smallest first, and its last join fills

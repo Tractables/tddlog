@@ -36,7 +36,7 @@ pub(crate) struct Evaluation {
     /// Where the query phase started over with a walk that puts nothing
     /// off ([`Self::walk_again`]): the refusal that stopped the walk
     /// before, and the work units it had spent.
-    pub(crate) walked_again: Option<(tididi::OperationError, u64)>,
+    pub(crate) walked_again: Option<(String, u64)>,
     /// The part of `query_work` the evidence walk spent, once it has
     /// finished.
     walk_work: Option<u64>,
@@ -215,15 +215,19 @@ impl Evaluation {
             (backend.work_units() - work).saturating_sub(e.settled_work() - settled)
         };
         let mut result = self.query_phase(gp, backend, last, settled);
-        // A walk refused memory or an index starts over within the call,
-        // once, putting nothing off: the call goes on, within its turn, as
-        // if that walk had not begun.
-        if let Err(tp::CompileError::Tdd(
-            e @ (tididi::OperationError::OverBudget | tididi::OperationError::IndexOverflow),
-        )) = result
-        {
+        // A walk refused memory or an index, or outpaced by a join, starts
+        // over within the call, once, putting nothing off: the call goes on,
+        // within its turn, as if that walk had not begun.
+        let refusal = match &result {
+            Err(tp::CompileError::Tdd(
+                e @ (tididi::OperationError::OverBudget | tididi::OperationError::IndexOverflow),
+            )) => Some(e.to_string()),
+            Err(e @ tp::CompileError::Outpaced { .. }) => Some(e.to_string()),
+            _ => None,
+        };
+        if let Some(refusal) = refusal {
             let dropped = self.query_work + since(self, began);
-            if self.walk_again(e, dropped) {
+            if self.walk_again(refusal, dropped) {
                 began = (backend.work_units(), self.settled_work());
                 result = self.query_phase(gp, backend, last, settled);
             }
@@ -300,9 +304,10 @@ impl Evaluation {
     /// nothing off, where its walk sums out, has put items off and holds
     /// no formula taken from the compile (`query::walk`'s module doc):
     /// [`Self::run`] does so where the walk, having spent `dropped` units,
-    /// was refused memory or outgrew an index, `refusal`. What the walk
-    /// built is dropped. Whether it did.
-    fn walk_again(&mut self, refusal: tididi::OperationError, dropped: u64) -> bool {
+    /// was refused memory or outgrew an index, or one of its joins outpaced
+    /// it (`CompileError::Outpaced`), `refusal`. What the walk built is
+    /// dropped. Whether it did.
+    fn walk_again(&mut self, refusal: String, dropped: u64) -> bool {
         if !self.query.as_ref().is_some_and(|q| q.walks_again()) {
             return false;
         }
@@ -391,14 +396,14 @@ mod tests {
                 Err(CompileError::Tdd(OperationError::Stopped)) => {}
                 other => panic!("after {turns} turns of 16 units: {other:?}"),
             }
-            if evaluation.walk_again(OperationError::OverBudget, 0) {
+            if evaluation.walk_again(OperationError::OverBudget.to_string(), 0) {
                 break;
             }
             turns += 1;
         }
         run(&mut evaluation, None).unwrap();
         assert!(
-            !evaluation.walk_again(OperationError::OverBudget, 0),
+            !evaluation.walk_again(OperationError::OverBudget.to_string(), 0),
             "the walk put items off again"
         );
         let got = evaluation

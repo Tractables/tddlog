@@ -169,10 +169,8 @@ pub(crate) struct QueryEvaluation {
     queries: usize,
     pending_query: Option<PendingQuery>,
     sizes: QuerySizes,
-    /// Whether the walk holds formulas taken from the compile, and whether
-    /// a run failed since, which may have consumed one: the phase cannot
-    /// go on then.
-    took: bool,
+    /// Whether a run failed since the walk took formulas from the compile,
+    /// which may have consumed one: the phase cannot go on then.
     spent: bool,
     /// The work clock where the evidence walk finished, in the call it did.
     walked_at: Option<u64>,
@@ -238,7 +236,6 @@ impl QueryEvaluation {
             out: Vec::new(),
             queries: gp.queries.len(),
             pending_query: None,
-            took: false,
             spent: false,
             walked_at: None,
             sizes: QuerySizes {
@@ -263,7 +260,7 @@ impl QueryEvaluation {
     /// ([`crate::evaluation::Evaluation::run`]): its walk sums out,
     /// has put items off, and holds no formula taken from the compile.
     pub(crate) fn walks_again(&self) -> bool {
-        self.walk.walks_again() && !self.took
+        self.walk.walks_again()
     }
 
     /// The steps of the phase's part under way finished, and all of them:
@@ -313,7 +310,7 @@ impl QueryEvaluation {
     /// only ([`crate::evaluation::Evaluation`]):
     /// after an error, there is none.
     pub(crate) fn take_last_reads(&mut self, compiled: &mut Compiled) {
-        self.took |= self.walk.take_last_reads(compiled);
+        self.walk.take_last_reads(compiled);
     }
 
     /// A completed result is consumed by the caller; do not run again after
@@ -334,7 +331,7 @@ impl QueryEvaluation {
             "a query phase that failed after taking formulas cannot go on"
         );
         let result = self.answer(gp, backend, compiled);
-        self.spent = self.took && result.is_err();
+        self.spent = self.walk.took && result.is_err();
         result
     }
 
@@ -374,6 +371,7 @@ impl QueryEvaluation {
             *evidence = walked?;
             *walked_at = Some(backend.work_units());
         }
+        let _on = backend.running_on();
         let compiled = &*compiled;
         let scopes = Scopes {
             backend,

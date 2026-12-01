@@ -374,6 +374,19 @@ impl SumOut {
         (summed > 0).then_some(summed == self.merged.len())
     }
 
+    /// Whether the join of slots `a` and `b`, not yet begun, would sum out
+    /// its whole scope ([`Self::sums`] after [`Self::begin`]): no other slot
+    /// holds any of their variables.
+    pub(super) fn would_sum_whole(&self, a: usize, b: usize) -> bool {
+        let (x, y) = (self.support(a), self.support(b));
+        let in_both = |v: &VarId, other: &[VarId]| i64::from(other.binary_search(v).is_ok());
+        (!x.is_empty() || !y.is_empty())
+            && x.iter()
+                .all(|v| self.held[v.0 as usize] == 1 + in_both(v, y))
+            && y.iter()
+                .all(|v| self.held[v.0 as usize] == 1 + in_both(v, x))
+    }
+
     /// A leaf of one operand inside a region of the other, which the
     /// conjunction refuses.
     pub(super) fn leaf_in_region(a: &Tdd, b: &Tdd) -> Option<VarId> {
@@ -454,21 +467,26 @@ impl SumOut {
     /// summed out as it is built (`Engine::and_marginalizing_where`), under
     /// the facts' weights; each operand read on its own projection;
     /// refused, each comes back on its own scope, as from
-    /// [`and_restoring`](Self::and_restoring).
+    /// [`and_restoring`](Self::and_restoring); made, the operands come back
+    /// beside the result.
     pub(super) fn and_marginalizing(
         &mut self,
         backend: &TddBackend,
         fa: Formula,
         fb: Formula,
-    ) -> Result<Tdd, Refused> {
+    ) -> Result<(Tdd, Part, Part), Refused> {
         let ((a, scope_a), (b, scope_b)) = self.weighed_both(backend, fa, fb)?;
         self.summing += 1;
         // Borrowed operands are read in place and left as they were, so a
         // refusal hands them back without a copy.
         let this = &*self;
-        backend
+        let made = backend
             .engine
-            .and_marginalizing_where(&a, &b, |v| this.summable(v))
-            .map_err(|e| Box::new((e.into(), (a, scope_a).into(), (b, scope_b).into())))
+            .and_marginalizing_where(&a, &b, |v| this.summable(v));
+        let (a, b): (Part, Part) = ((a, scope_a).into(), (b, scope_b).into());
+        match made {
+            Ok(f) => Ok((f, a, b)),
+            Err(e) => Err(Box::new((e.into(), a, b))),
+        }
     }
 }

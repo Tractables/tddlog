@@ -929,7 +929,7 @@ fn attempt(
     t.record_cut(cut, step, past);
     // A walk that started over in the attempt measures its pace from where
     // it began ([`Trial::began`]).
-    if let Some((refusal, dropped)) = t.evaluation.walked_again.filter(|_| !walked) {
+    if let Some((refusal, dropped)) = t.evaluation.walked_again.as_ref().filter(|_| !walked) {
         t.progress.clear();
         t.charged = cut.unwrap_or(0);
         ledger.notes.push(format!(
