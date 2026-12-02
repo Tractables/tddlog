@@ -74,6 +74,18 @@
 //! 2.2 M) refused both, and their walks again took 3.4 and 2.4 times the
 //! instructions.
 //!
+//! The joins of a node's step that meets items put off below it, its
+//! batches, their given-up chains and its last join, are allowed no more
+//! than [`OUTPACE`] times the walk's join work before the step plus
+//! [`DEFER_GROWTH`] times what the step's joins spent since: the batch's
+//! own joins would otherwise raise the allowance of the join they lead
+//! to. BN_75's walk spent 2.1 M units until the step at the end of its
+//! spine and 27 M in the step's chain, which took a 3 332-pair target to
+//! 1.76 M pairs; its next join was outpaced at 0.93 G units, and is now at
+//! 0.24 G. Judged on the work before the step alone, pedigree51's walk,
+//! whose step spends about 220 M units on its put-off items and answers,
+//! started over and did not finish without put-offs.
+//!
 //! A join also walks every level of the scope it is built on, the union
 //! of its operands', whatever their pairs: a factor of a few pairs joined
 //! into a result over hundreds of variables pays for all of them. The
@@ -892,6 +904,11 @@ pub(super) struct EvidenceWalk {
     pub(super) took: bool,
     /// The work units the walk's joins have spent, each attempt counted.
     join_work: u64,
+    /// `join_work` where the node whose joins are queued took a step that
+    /// meets items put off below it, until those joins are done: the
+    /// outpace stop of the step's joins allows `OUTPACE` times it and
+    /// `DEFER_GROWTH` times what the step's joins spent since.
+    step_from: Option<u64>,
     /// In a walk that sums out, [`Open`] per vtree node, filled once the
     /// observations are placed.
     open: Vec<Open>,
@@ -977,6 +994,7 @@ impl EvidenceWalk {
             put_offs: 0,
             took: false,
             join_work: 0,
+            step_from: None,
             open: Vec::new(),
             completed_joins: 0,
             #[cfg(test)]
@@ -1828,6 +1846,7 @@ impl EvidenceWalk {
                 }
                 self.finish_join(a, b, out, backend, scopes, sizes)?;
             }
+            self.step_from = None;
             let Some(&node) = self.nodes.get(self.next_node) else {
                 let main = self
                     .built
@@ -2188,8 +2207,14 @@ impl EvidenceWalk {
             }
             None => None,
         };
-        let allowed = (self.walks_again() && sums != Some(true))
-            .then(|| OUTPACE.saturating_mul(self.join_work.max(OUTPACE_FROM)));
+        let before = self.step_from.unwrap_or(self.join_work);
+        let allowed = (self.walks_again() && sums != Some(true)).then(|| {
+            let walk = OUTPACE.saturating_mul(self.join_work.max(OUTPACE_FROM));
+            let step = OUTPACE
+                .saturating_mul(before.max(OUTPACE_FROM))
+                .saturating_add(DEFER_GROWTH.saturating_mul(self.join_work - before));
+            walk.min(step)
+        });
         // Judged on its result rather than on its pairs in flight, which run to
         // `JUDGED_FLIGHT` times the charge: past the cap, it is given up after
         // all where its result passes `1 / JUDGED_RESULT` of the charge
@@ -2363,7 +2388,7 @@ impl EvidenceWalk {
                 self.restore_operands(a, b, fa, fb, None, backend)?;
                 return Err(CompileError::Outpaced {
                     work: cost.work,
-                    before: self.join_work - cost.work,
+                    before,
                     flight: cost.flight,
                 });
             }
@@ -2793,6 +2818,9 @@ impl EvidenceWalk {
         if node != tree.root() && self.puts_off(node, rest, count, items[largest].0) {
             self.pass_up(node, largest, rest, items, put_off);
             return;
+        }
+        if put_off.iter().any(|(factors, _, _)| !factors.is_empty()) {
+            self.step_from = Some(self.join_work);
         }
         // Below the root, the node's own factors are conjoined with the largest
         // child's put-off factors, a batch of that child, and what the node
