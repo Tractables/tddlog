@@ -18,13 +18,12 @@ include = ["/src/**", "/examples/**", "/Cargo.toml", "/Cargo.lock", "/README.md"
 
 [dependencies]
 # tididi and goatd: this repository builds the pinned commits; the package on
-# crates.io depends on the releases that `version` names. This repository
-# builds tididi 03393c13; the package uses tididi 0.2.0 until its next release.
+# crates.io depends on the releases that `version` names, the same code.
 # The TDD library.
-tididi = { git = "https://github.com/Tractables/tididi", rev = "03393c13a08f81f81b0934f5fa7efb0e41ef06cd", version = "0.2.0" }
+tididi = { git = "https://github.com/Tractables/tididi", rev = "125f025d3510ef01c71c3eb52d91d5a8681b3c77", version = "0.3.0" }
 # Tree decompositions for the structure-aware vtree strategies. Its build.rs
 # compiles a vendored C++ FlowCutter, so building needs a C++ compiler.
-goatd = { git = "https://github.com/Tractables/goatd", rev = "ac072e71dab3efb91acd09fcfc7b9afe23e9a075", version = "0.3.0" }
+goatd = { git = "https://github.com/Tractables/goatd", rev = "6a7b8ef9a76ff58e329552576ee5480c7fc65ea3", version = "0.3.1" }
 rustc-hash = "2"
 # Exact weights for the sum-out's weight store (`src/query/sum_out.rs`), as
 # tididi's `RationalWeights` takes them.

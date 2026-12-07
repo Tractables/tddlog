@@ -26,8 +26,8 @@ checksum = "ef25905e51abafe4dcea6c15fec58c57b601cdbd0ee53d22ea1d3016c587d39b"
 
 [[package]]
 name = "goatd"
-version = "0.3.0"
-source = "git+https://github.com/Tractables/goatd?rev=ac072e71dab3efb91acd09fcfc7b9afe23e9a075#ac072e71dab3efb91acd09fcfc7b9afe23e9a075"
+version = "0.3.1"
+source = "git+https://github.com/Tractables/goatd?rev=6a7b8ef9a76ff58e329552576ee5480c7fc65ea3#6a7b8ef9a76ff58e329552576ee5480c7fc65ea3"
 dependencies = [
  "cc",
  "libc",
@@ -119,8 +119,8 @@ dependencies = [
 
 [[package]]
 name = "tididi"
-version = "0.2.0"
-source = "git+https://github.com/Tractables/tididi?rev=03393c13a08f81f81b0934f5fa7efb0e41ef06cd#03393c13a08f81f81b0934f5fa7efb0e41ef06cd"
+version = "0.3.0"
+source = "git+https://github.com/Tractables/tididi?rev=125f025d3510ef01c71c3eb52d91d5a8681b3c77#125f025d3510ef01c71c3eb52d91d5a8681b3c77"
 dependencies = [
  "itoa",
  "num-bigint",
