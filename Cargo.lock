@@ -27,7 +27,8 @@ checksum = "ef25905e51abafe4dcea6c15fec58c57b601cdbd0ee53d22ea1d3016c587d39b"
 [[package]]
 name = "goatd"
 version = "0.3.1"
-source = "git+https://github.com/Tractables/goatd?rev=6a7b8ef9a76ff58e329552576ee5480c7fc65ea3#6a7b8ef9a76ff58e329552576ee5480c7fc65ea3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c078a2ca989411f43a37c6b4e3d1ee4117ae5e842c79e314726e61ca3b194cc9"
 dependencies = [
  "cc",
  "libc",
@@ -120,7 +121,8 @@ dependencies = [
 [[package]]
 name = "tididi"
 version = "0.3.0"
-source = "git+https://github.com/Tractables/tididi?rev=125f025d3510ef01c71c3eb52d91d5a8681b3c77#125f025d3510ef01c71c3eb52d91d5a8681b3c77"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b878df6bd36ddfa80719f503b5ce3b713fe339c2fa5b3448b873d75dbab47635"
 dependencies = [
  "itoa",
  "num-bigint",
