@@ -69,13 +69,13 @@ Nothing to install: the [playground] runs tddlog in the browser.
 Prebuilt, on Linux x86-64 (glibc 2.28 or newer):
 
 ```sh
-curl -L https://github.com/Tractables/tddlog/releases/download/v0.1.1/tddlog-v0.1.1-x86_64-unknown-linux-gnu.tar.gz | tar xz
-cd tddlog-v0.1.1-x86_64-unknown-linux-gnu
+curl -L https://github.com/Tractables/tddlog/releases/download/v0.2.0/tddlog-v0.2.0-x86_64-unknown-linux-gnu.tar.gz | tar xz
+cd tddlog-v0.2.0-x86_64-unknown-linux-gnu
 ./tddlog examples/alarm.pl
 ```
 
 - **Other platforms:** the
-  [release](https://github.com/Tractables/tddlog/releases/tag/v0.1.1) has
+  [release](https://github.com/Tractables/tddlog/releases/tag/v0.2.0) has
   archives for Linux ARM64, macOS and Windows.
 - **Python:** `pip install tddlog`
 - **C and C++:** prebuilt archives on the same release
@@ -167,7 +167,7 @@ measured behind it.
 
 ## Using it from Rust, Python and C
 
-- **Rust:** add `tddlog = "0.1"`
+- **Rust:** add `tddlog = "0.2"`
   under `[dependencies]`. [`tddlog::solve`] answers a program
   ([Rust API]).
 - **Python:** `tddlog.solve(text)` ([Python README](bindings/python/README.md)).
