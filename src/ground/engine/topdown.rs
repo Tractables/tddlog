@@ -1320,8 +1320,9 @@ impl<'a> TopDown<'a> {
                 let T::G(x) = self.full(&e)? else {
                     return Err(self.unbound(rule, i));
                 };
-                let Some(x) = self.g.num(x).map(|n| n.rounded().val()) else {
-                    return Ok(Go::Retry);
+                let x = match self.g.num(x) {
+                    Ok(n) => n.rounded().val(),
+                    Err(why) => return why.error().map_or(Ok(Go::Retry), Err),
                 };
                 let v = Self::inst(v, base);
                 self.push(i, Alts::Spent);
@@ -1633,13 +1634,14 @@ impl<'a> TopDown<'a> {
             if op.arithmetic() && matches!(v, Val::Fn(_)) {
                 me.g.num(v).map(|n| n.val())
             } else {
-                Some(v)
+                Ok(v)
             }
         };
-        Ok(match (side(self, *x), side(self, *y)) {
-            (Some(x), Some(y)) => compare(&mut self.g, op, x, y),
-            _ => false,
-        })
+        let (x, y) = (side(self, *x), side(self, *y));
+        match (x, y) {
+            (Ok(x), Ok(y)) => Ok(compare(&mut self.g, op, x, y)),
+            (Err(why), _) | (_, Err(why)) => why.error().map_or(Ok(false), Err),
+        }
     }
 
     /// Marks the table being resolved, whose clause `rule` made `what` on

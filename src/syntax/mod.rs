@@ -973,10 +973,32 @@ impl CmpOp {
 pub(crate) fn num_cmp(a: &Term, b: &Term) -> Option<Ordering> {
     match (a, b) {
         (Term::Int(x), Term::Int(y)) => Some(x.cmp(y)),
-        (Term::Int(x), Term::Float(y)) => (*x as f64).partial_cmp(&y.0),
-        (Term::Float(x), Term::Int(y)) => x.0.partial_cmp(&(*y as f64)),
+        (Term::Int(x), Term::Float(y)) => int_float_cmp(*x, y.0),
+        (Term::Float(x), Term::Int(y)) => int_float_cmp(*y, x.0).map(Ordering::reverse),
         (Term::Float(x), Term::Float(y)) => x.0.partial_cmp(&y.0),
         _ => None,
+    }
+}
+
+/// An integer compared with a float exactly, as Python compares them; `None`
+/// where the float is NaN. A cast of the integer to a double would round it
+/// past 2^53, and two different numbers would compare equal.
+pub(crate) fn int_float_cmp(x: i64, y: f64) -> Option<Ordering> {
+    // 2^63, exact as a double: every i64 is below it and at least its negation.
+    const TOP: f64 = 9_223_372_036_854_775_808.0;
+    if y.is_nan() {
+        None
+    } else if y >= TOP {
+        Some(Ordering::Less)
+    } else if y < -TOP {
+        Some(Ordering::Greater)
+    } else {
+        // `y` is in i64's range: its integer part converts exactly.
+        let whole = y.trunc();
+        Some(
+            x.cmp(&(whole as i64))
+                .then(0.0_f64.partial_cmp(&(y - whole))?),
+        )
     }
 }
 

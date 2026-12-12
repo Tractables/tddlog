@@ -710,14 +710,15 @@ fn division_is_in_floating_point_and_floats_are_not_integers() {
 }
 
 #[test]
-fn sign_and_fractional_part_keep_their_operand_s_kind() {
-    // An integer's sign is an integer and a float's a float; the
-    // fractional part keeps the number's sign.
+fn a_sign_is_an_integer_and_a_fractional_part_keeps_its_kind() {
+    // A sign is an integer, a float's too (ProbLog's `sign` is `1 if x > 0
+    // else -1 if x < 0 else 0`); the fractional part keeps the number's
+    // sign.
     assert_answers(
         "s(X, Y, Z) :- X is sign(2 - 6), Y is sign(0), Z is sign(2.5).
          f(X, Y) :- X is float_fractional_part(-2.75), Y is float_fractional_part(3).
          query(s(_, _, _)). query(f(_, _)).",
-        &[("s(-1,0,1.0)", 1.0), ("f(-0.75,0)", 1.0)],
+        &[("s(-1,0,1)", 1.0), ("f(-0.75,0)", 1.0)],
     );
 }
 

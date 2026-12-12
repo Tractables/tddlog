@@ -24,7 +24,7 @@ use super::{AtomId, AtomKind, GLit, GroundProgram, GroundRule, Prob};
 use crate::by_hash::ByHash;
 use crate::syntax::{
     Args, Atom, Builtin, CONS, Clause, CmpOp, Compound, F64, Gather, Literal, NIL, Name, Term,
-    term_cmp,
+    int_float_cmp, term_cmp,
 };
 
 mod lists;
@@ -51,6 +51,10 @@ pub enum GroundError {
     /// A query, an observation or a call of a predicate that has no
     /// clauses, which ProbLog refuses too (the grounder's `terms` module).
     NoClauses(String),
+    /// An arithmetic function undefined at its arguments (a division by
+    /// zero, an integer past 64 bits), or a term that is no arithmetic
+    /// function, where ProbLog stops with an ArithmeticError.
+    Arithmetic(String),
 }
 
 impl fmt::Display for GroundError {
@@ -66,6 +70,7 @@ impl fmt::Display for GroundError {
             ),
             GroundError::Refused(s) => write!(f, "unsupported findall: {s}"),
             GroundError::NoClauses(s) => write!(f, "no clauses for {s}"),
+            GroundError::Arithmetic(s) => write!(f, "arithmetic error: {s}"),
         }
     }
 }
@@ -173,55 +178,131 @@ enum ArithFn {
     Atan2,
 }
 
+/// Each function's name and arity, the name it is printed with first.
+const ARITH_FNS: &[(&str, usize, ArithFn)] = {
+    use ArithFn::*;
+    &[
+        ("+", 2, Add),
+        ("-", 2, Sub),
+        ("*", 2, Mul),
+        ("/", 2, Div),
+        ("//", 2, IntDiv),
+        ("mod", 2, Mod),
+        ("rem", 2, Rem),
+        ("**", 2, Pow),
+        ("^", 2, Pow),
+        ("-", 1, Neg),
+        ("+", 1, Plus),
+        ("abs", 1, Abs),
+        ("sign", 1, Sign),
+        ("min", 2, Min),
+        ("max", 2, Max),
+        ("/\\", 2, BitAnd),
+        ("\\/", 2, BitOr),
+        ("xor", 2, Xor),
+        ("<<", 2, Shl),
+        (">>", 2, Shr),
+        ("\\", 1, BitNot),
+        ("float", 1, Float),
+        ("floor", 1, Floor),
+        ("ceiling", 1, Ceiling),
+        ("truncate", 1, Truncate),
+        ("float_fractional_part", 1, FractionalPart),
+        ("sqrt", 1, Sqrt),
+        ("exp", 1, Exp),
+        ("log", 1, Log),
+        ("sin", 1, Sin),
+        ("cos", 1, Cos),
+        ("tan", 1, Tan),
+        ("asin", 1, Asin),
+        ("acos", 1, Acos),
+        ("atan", 1, Atan),
+        ("atan2", 2, Atan2),
+        ("atan", 2, Atan2),
+    ]
+};
+
+/// Why an expression has no value.
+enum NoValue {
+    /// A variable is unbound: the literal fails.
+    Fails,
+    /// ProbLog stops on it with an ArithmeticError: the function is undefined
+    /// at its arguments, or a term is no arithmetic function.
+    Stops(String),
+}
+
+impl NoValue {
+    /// The error ProbLog stops with, if it stops.
+    fn error(self) -> Option<GroundError> {
+        match self {
+            NoValue::Fails => None,
+            NoValue::Stops(s) => Some(GroundError::Arithmetic(s)),
+        }
+    }
+}
+
+impl fmt::Display for Num {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Num::I(i) => write!(f, "{i}"),
+            Num::F(x) => write!(f, "{x:?}"),
+        }
+    }
+}
+
+/// Two numbers compared by value, an integer with a float exactly, as
+/// Python compares them; `None` where one is NaN.
+fn num_order(x: Num, y: Num) -> Option<std::cmp::Ordering> {
+    match (x, y) {
+        (Num::I(a), Num::I(b)) => Some(a.cmp(&b)),
+        (Num::I(a), Num::F(b)) => int_float_cmp(a, b),
+        (Num::F(a), Num::I(b)) => int_float_cmp(b, a).map(std::cmp::Ordering::reverse),
+        (Num::F(a), Num::F(b)) => a.partial_cmp(&b),
+    }
+}
+
+/// An integer result past i64: ProbLog's integers are Python's, unbounded,
+/// and tddlog stops rather than round to a float (which `X = 2**64` would
+/// not unify with) or wrap.
+const OVERFLOW: &str = "an integer past 64 bits, which ProbLog computes and tddlog does not";
+
 impl ArithFn {
     fn of(name: &str, arity: usize) -> Option<ArithFn> {
-        use ArithFn::*;
-        Some(match (name, arity) {
-            ("+", 2) => Add,
-            ("-", 2) => Sub,
-            ("*", 2) => Mul,
-            ("/", 2) => Div,
-            ("//", 2) => IntDiv,
-            ("mod", 2) => Mod,
-            ("rem", 2) => Rem,
-            ("**" | "^", 2) => Pow,
-            ("-", 1) => Neg,
-            ("+", 1) => Plus,
-            ("abs", 1) => Abs,
-            ("sign", 1) => Sign,
-            ("min", 2) => Min,
-            ("max", 2) => Max,
-            ("/\\", 2) => BitAnd,
-            ("\\/", 2) => BitOr,
-            ("xor", 2) => Xor,
-            ("<<", 2) => Shl,
-            (">>", 2) => Shr,
-            ("\\", 1) => BitNot,
-            ("float", 1) => Float,
-            ("floor", 1) => Floor,
-            ("ceiling", 1) => Ceiling,
-            ("truncate", 1) => Truncate,
-            ("float_fractional_part", 1) => FractionalPart,
-            ("sqrt", 1) => Sqrt,
-            ("exp", 1) => Exp,
-            ("log", 1) => Log,
-            ("sin", 1) => Sin,
-            ("cos", 1) => Cos,
-            ("tan", 1) => Tan,
-            ("asin", 1) => Asin,
-            ("acos", 1) => Acos,
-            ("atan", 1) => Atan,
-            ("atan2" | "atan", 2) => Atan2,
-            _ => return None,
-        })
+        ARITH_FNS
+            .iter()
+            .find(|&&(n, a, _)| n == name && a == arity)
+            .map(|&(_, _, f)| f)
     }
 
-    /// The function of `args`; `None` where it is undefined (a division by
-    /// zero, an integer overflow, a bit operation on a float).
-    fn apply(self, args: &[Num]) -> Option<Num> {
+    /// `self` applied to `args`, written as ProbLog writes the term.
+    fn show(self, args: &[Num]) -> String {
+        let (name, ..) = ARITH_FNS.iter().find(|&&(.., f)| f == self).expect("named");
+        match args {
+            [x, y] if !name.starts_with(char::is_alphabetic) => format!("{x} {name} {y}"),
+            _ => {
+                let args: Vec<String> = args.iter().map(Num::to_string).collect();
+                format!("{name}({})", args.join(", "))
+            }
+        }
+    }
+
+    /// The function of `args`, or why ProbLog stops on it.
+    fn value(self, args: &[Num]) -> Result<Num, NoValue> {
+        self.apply(args)
+            .map_err(|why| NoValue::Stops(format!("{}: {why}", self.show(args))))
+    }
+
+    /// The function of `args`, or why it is undefined there (a division by
+    /// zero, an integer past 64 bits, a bit operation on a float), where
+    /// Python raises an error and ProbLog stops.
+    fn apply(self, args: &[Num]) -> Result<Num, &'static str> {
         use ArithFn::*;
         use Num::{F, I};
-        let float = |f: fn(f64) -> f64| Some(F(f(args[0].float())));
+        const ZERO: &str = "division by zero";
+        const DOMAIN: &str = "outside the function's domain";
+        let float = |f: fn(f64) -> f64| Ok(F(f(args[0].float())));
+        let int = |x: Option<i64>| x.map(I).ok_or(OVERFLOW);
+        let nonzero = |y: Num| if y.float() == 0.0 { Err(ZERO) } else { Ok(()) };
         // Python's floor division and modulo, which round towards minus
         // infinity, the modulo taking the divisor's sign.
         let floor_div = |x: i64, y: i64| {
@@ -240,68 +321,94 @@ impl ArithFn {
                 r
             })
         };
-        let to_int = |x: f64| (x.is_finite() && x.abs() < 9.2e18).then_some(I(x as i64));
-        match (self, args) {
-            (Add, &[I(x), I(y)]) => x.checked_add(y).map(I),
-            (Sub, &[I(x), I(y)]) => x.checked_sub(y).map(I),
-            (Mul, &[I(x), I(y)]) => x.checked_mul(y).map(I),
-            (Add, &[x, y]) => Some(F(x.float() + y.float())),
-            (Sub, &[x, y]) => Some(F(x.float() - y.float())),
-            (Mul, &[x, y]) => Some(F(x.float() * y.float())),
-            (Div, &[x, y]) => (y.float() != 0.0).then(|| F(x.float() / y.float())),
-            (IntDiv, &[I(x), I(y)]) => floor_div(x, y).map(I),
-            (IntDiv, &[x, y]) => (y.float() != 0.0).then(|| F((x.float() / y.float()).floor())),
-            (Mod, &[I(x), I(y)]) => floor_mod(x, y).map(I),
-            (Mod, &[x, y]) => {
-                let (x, y) = (x.float(), y.float());
-                (y != 0.0).then(|| F(x - y * (x / y).floor()))
-            }
-            (Rem, &[I(x), I(y)]) => x.checked_rem(y).map(I),
-            (Rem, &[x, y]) => (y.float() != 0.0).then(|| F(x.float() % y.float())),
-            (Pow, &[I(x), I(y)]) if y >= 0 => {
-                u32::try_from(y).ok().and_then(|y| x.checked_pow(y)).map(I)
-            }
-            (Pow, &[x, y]) => Some(F(x.float().powf(y.float()))),
-            (Neg, &[I(x)]) => x.checked_neg().map(I),
-            (Neg, &[F(x)]) => Some(F(-x)),
-            (Plus, &[x]) => Some(x),
-            (Abs, &[I(x)]) => x.checked_abs().map(I),
-            (Abs, &[F(x)]) => Some(F(x.abs())),
-            (Sign, &[I(x)]) => Some(I(x.signum())),
-            (Sign, &[F(x)]) => Some(F(if x > 0.0 {
-                1.0
-            } else if x < 0.0 {
-                -1.0
+        let to_int = |x: f64| {
+            if !x.is_finite() {
+                Err("a float that is not finite, which has no integer part")
+            } else if x.abs() < 9.2e18 {
+                Ok(I(x as i64))
             } else {
-                x
+                Err(OVERFLOW)
+            }
+        };
+        match (self, args) {
+            (Add, &[I(x), I(y)]) => int(x.checked_add(y)),
+            (Sub, &[I(x), I(y)]) => int(x.checked_sub(y)),
+            (Mul, &[I(x), I(y)]) => int(x.checked_mul(y)),
+            (Add, &[x, y]) => Ok(F(x.float() + y.float())),
+            (Sub, &[x, y]) => Ok(F(x.float() - y.float())),
+            (Mul, &[x, y]) => Ok(F(x.float() * y.float())),
+            (Div, &[x, y]) => nonzero(y).map(|()| F(x.float() / y.float())),
+            (IntDiv | Mod | Rem, &[_, y]) if nonzero(y).is_err() => Err(ZERO),
+            // Only i64::MIN // -1 overflows.
+            (IntDiv, &[I(x), I(y)]) => int(floor_div(x, y)),
+            (IntDiv, &[x, y]) => Ok(F((x.float() / y.float()).floor())),
+            // ProbLog's `rem` is Python's `%`, as its `mod` is.
+            (Mod | Rem, &[I(x), I(y)]) => int(floor_mod(x, y)),
+            (Mod | Rem, &[x, y]) => {
+                let (x, y) = (x.float(), y.float());
+                Ok(F(x - y * (x / y).floor()))
+            }
+            (Pow, &[x, y]) if x.float() == 0.0 && y.float() < 0.0 => Err(ZERO),
+            (Pow, &[I(x), I(y)]) if y >= 0 => {
+                int(u32::try_from(y).ok().and_then(|y| x.checked_pow(y)))
+            }
+            (Pow, &[x, y]) => Ok(F(x.float().powf(y.float()))),
+            (Neg, &[I(x)]) => int(x.checked_neg()),
+            (Neg, &[F(x)]) => Ok(F(-x)),
+            (Plus, &[x]) => Ok(x),
+            (Abs, &[I(x)]) => int(x.checked_abs()),
+            (Abs, &[F(x)]) => Ok(F(x.abs())),
+            // ProbLog's `sign` is `1 if x > 0 else -1 if x < 0 else 0`: an
+            // integer for a float too.
+            (Sign, &[x]) => Ok(I(match num_order(x, I(0)) {
+                Some(std::cmp::Ordering::Greater) => 1,
+                Some(std::cmp::Ordering::Less) => -1,
+                _ => 0,
             })),
             // Python's `min` and `max` return the first of equal values.
-            (Min, &[x, y]) => Some(if y.float() < x.float() { y } else { x }),
-            (Max, &[x, y]) => Some(if y.float() > x.float() { y } else { x }),
-            (BitAnd, &[I(x), I(y)]) => Some(I(x & y)),
-            (BitOr, &[I(x), I(y)]) => Some(I(x | y)),
-            (Xor, &[I(x), I(y)]) => Some(I(x ^ y)),
-            (Shl, &[I(x), I(y)]) => u32::try_from(y).ok().and_then(|y| x.checked_shl(y)).map(I),
-            (Shr, &[I(x), I(y)]) => u32::try_from(y).ok().map(|y| I(x >> y.min(63))),
-            (BitNot, &[I(x)]) => Some(I(!x)),
-            (Float, &[x]) => Some(F(x.float())),
-            (Floor | Ceiling | Truncate, &[I(x)]) => Some(I(x)),
+            (Min, &[x, y]) => Ok(if num_order(y, x).is_some_and(|o| o.is_lt()) {
+                y
+            } else {
+                x
+            }),
+            (Max, &[x, y]) => Ok(if num_order(y, x).is_some_and(|o| o.is_gt()) {
+                y
+            } else {
+                x
+            }),
+            (BitAnd, &[I(x), I(y)]) => Ok(I(x & y)),
+            (BitOr, &[I(x), I(y)]) => Ok(I(x | y)),
+            (Xor, &[I(x), I(y)]) => Ok(I(x ^ y)),
+            (Shl | Shr, &[I(_), I(y)]) if y < 0 => Err("a negative shift count"),
+            // A shift that moves a bit out, or into the sign, overflows:
+            // `checked_shl` refuses only a shift of 64 or more.
+            (Shl, &[I(x), I(y)]) => int(u32::try_from(y)
+                .ok()
+                .and_then(|y| x.checked_shl(y))
+                .filter(|&r| r >> y.min(63) == x)),
+            (Shr, &[I(x), I(y)]) => Ok(I(x >> y.min(63))),
+            (BitNot, &[I(x)]) => Ok(I(!x)),
+            (BitAnd | BitOr | Xor | Shl | Shr | BitNot, _) => Err("a bit operation on a float"),
+            (Float, &[x]) => Ok(F(x.float())),
+            (Floor | Ceiling | Truncate, &[I(x)]) => Ok(I(x)),
             (Floor, &[F(x)]) => to_int(x.floor()),
             (Ceiling, &[F(x)]) => to_int(x.ceil()),
             (Truncate, &[F(x)]) => to_int(x.trunc()),
-            (FractionalPart, &[I(_)]) => Some(I(0)),
-            (FractionalPart, &[F(x)]) => Some(F(x - x.trunc())),
-            (Sqrt, &[x]) => (x.float() >= 0.0).then(|| F(x.float().sqrt())),
+            (FractionalPart, &[I(_)]) => Ok(I(0)),
+            (FractionalPart, &[F(x)]) => Ok(F(x - x.trunc())),
+            (Sqrt, &[x]) if x.float() < 0.0 => Err(DOMAIN),
+            (Sqrt, _) => float(f64::sqrt),
             (Exp, _) => float(f64::exp),
-            (Log, &[x]) => (x.float() > 0.0).then(|| F(x.float().ln())),
+            (Log, &[x]) if x.float() <= 0.0 => Err(DOMAIN),
+            (Log, _) => float(f64::ln),
             (Sin, _) => float(f64::sin),
             (Cos, _) => float(f64::cos),
             (Tan, _) => float(f64::tan),
             (Asin, _) => float(f64::asin),
             (Acos, _) => float(f64::acos),
             (Atan, _) => float(f64::atan),
-            (Atan2, &[y, x]) => Some(F(y.float().atan2(x.float()))),
-            _ => None,
+            (Atan2, &[y, x]) => Ok(F(y.float().atan2(x.float()))),
+            _ => unreachable!("{self:?} of {} arguments", args.len()),
         }
     }
 }
@@ -689,7 +796,9 @@ fn keyed(g: &mut Grounder, p: PredId, expr: &IExpr) -> usize {
             for (a, v) in args.iter_mut().zip(rel.tuple(t)) {
                 *a = Some(*v);
             }
-            eval_num(g, expr, &args).map(|n| (n.rounded().val(), t))
+            eval_num(g, expr, &args)
+                .ok()
+                .map(|n| (n.rounded().val(), t))
         })
         .collect();
     let n = rel.len();
@@ -1148,15 +1257,21 @@ impl<'a> Grounder<'a> {
 
     /// The number a value evaluates to: a number, or a compound term of
     /// arithmetic functions over numbers, evaluated from the inside out.
-    fn num(&self, v: Val) -> Option<Num> {
+    /// ProbLog stops on any other term, as on a function undefined at its
+    /// arguments.
+    fn num(&self, v: Val) -> Result<Num, NoValue> {
         enum Step {
             Visit(Val),
             Apply(ArithFn, usize),
         }
         let leaf = |v: Val| match v {
-            Val::Int(i) => Some(Num::I(i)),
-            Val::Float(b) => Some(Num::F(f64::from_bits(b))),
-            Val::Sym(_) | Val::Fn(_) => None,
+            Val::Int(i) => Ok(Num::I(i)),
+            Val::Float(b) => Ok(Num::F(f64::from_bits(b))),
+            Val::Sym(name) => Err(NoValue::Stops(format!(
+                "{}/0 is not an arithmetic function",
+                self.syms.names[name as usize]
+            ))),
+            Val::Fn(_) => unreachable!("visited"),
         };
         if !matches!(v, Val::Fn(_)) {
             return leaf(v);
@@ -1170,20 +1285,24 @@ impl<'a> Grounder<'a> {
                     let Val::Sym(name) = key[0] else {
                         unreachable!("a term's key starts with its name")
                     };
-                    let f = ArithFn::of(&self.syms.names[name as usize], key.len() - 1)?;
-                    work.push(Step::Apply(f, key.len() - 1));
+                    let name = &self.syms.names[name as usize];
+                    let arity = key.len() - 1;
+                    let f = ArithFn::of(name, arity).ok_or_else(|| {
+                        NoValue::Stops(format!("{name}/{arity} is not an arithmetic function"))
+                    })?;
+                    work.push(Step::Apply(f, arity));
                     work.extend(key[1..].iter().rev().map(|&a| Step::Visit(a)));
                 }
                 Step::Visit(v) => nums.push(leaf(v)?),
                 Step::Apply(f, n) => {
                     let at = nums.len() - n;
-                    let r = f.apply(&nums[at..])?;
+                    let r = f.value(&nums[at..])?;
                     nums.truncate(at);
                     nums.push(r);
                 }
             }
         }
-        nums.pop()
+        Ok(nums.pop().expect("one value"))
     }
 
     /// The atom of the tuple `args` of `pred`, derived now if it is new,
@@ -1483,31 +1602,36 @@ fn arg_val(a: &Arg, subst: &[Option<Val>]) -> Option<Val> {
     }
 }
 
-/// The number `e` evaluates to under `subst`; `None` where a variable is
-/// unbound, an operand is no number, or the function is undefined there.
-fn eval_num(g: &Grounder, e: &IExpr, subst: &[Option<Val>]) -> Option<Num> {
+/// The value of `a` under `subst`, or [`NoValue::Fails`] where it is an
+/// unbound variable.
+fn bound_val(a: &Arg, subst: &[Option<Val>]) -> Result<Val, NoValue> {
+    arg_val(a, subst).ok_or(NoValue::Fails)
+}
+
+/// The number `e` evaluates to under `subst`, or why it has none.
+fn eval_num(g: &Grounder, e: &IExpr, subst: &[Option<Val>]) -> Result<Num, NoValue> {
     match e {
-        IExpr::Arg(a) => g.num(arg_val(a, subst)?),
+        IExpr::Arg(a) => g.num(bound_val(a, subst)?),
         IExpr::Op(f, args) => {
             let mut xs = [Num::I(0); 2];
             for (x, a) in xs.iter_mut().zip(args) {
                 *x = eval_num(g, a, subst)?;
             }
-            f.apply(&xs[..args.len()])
+            f.value(&xs[..args.len()])
         }
     }
 }
 
 /// A side of a comparison: a term, or the number it evaluates to where the
 /// comparison is arithmetic and it is a compound term or an expression.
-fn side(g: &Grounder, e: &IExpr, subst: &[Option<Val>], arithmetic: bool) -> Option<Val> {
+fn side(g: &Grounder, e: &IExpr, subst: &[Option<Val>], arithmetic: bool) -> Result<Val, NoValue> {
     match e {
         IExpr::Arg(a) => {
-            let v = arg_val(a, subst)?;
+            let v = bound_val(a, subst)?;
             if arithmetic && matches!(v, Val::Fn(_)) {
                 g.num(v).map(Num::val)
             } else {
-                Some(v)
+                Ok(v)
             }
         }
         IExpr::Op(..) => eval_num(g, e, subst).map(Num::val),
@@ -1719,12 +1843,21 @@ fn list_builtin_solutions(
         // `B is A + X` from `A = 0`, left to right.
         Builtin::SumList => {
             let l = vals[0].expect("mode");
-            let sum = g.items(l).and_then(|items| {
+            let sum = g.items(l).map(|items| {
                 items.iter().try_fold(Num::I(0), |acc, &x| {
-                    ArithFn::Add.apply(&[acc, g.num(x)?]).map(Num::rounded)
+                    Ok::<_, NoValue>(ArithFn::Add.value(&[acc, g.num(x)?])?.rounded())
                 })
             });
-            sum.map_or_else(Vec::new, |s| one(vec![l, s.val()]))
+            match sum {
+                Some(Ok(s)) => one(vec![l, s.val()]),
+                Some(Err(why)) => {
+                    if let Some(e) = why.error() {
+                        g.fail(e);
+                    }
+                    Vec::new()
+                }
+                None => Vec::new(),
+            }
         }
         // The items in the standard order of terms, equal ones once.
         Builtin::Sort => {
@@ -1837,11 +1970,7 @@ fn extremum_list(g: &mut Grounder, b: Builtin, l: Val) -> Vec<Vec<Val>> {
     let best = g.items(l).and_then(|items| {
         let (&first, rest) = items.split_first()?;
         rest.iter().try_fold(first, |m, &x| {
-            let (a, b) = (g.num(m)?, g.num(x)?);
-            let ord = match (a, b) {
-                (Num::I(a), Num::I(b)) => a.cmp(&b),
-                _ => a.float().partial_cmp(&b.float())?,
-            };
+            let ord = num_order(g.num(m).ok()?, g.num(x).ok()?)?;
             Some(if ord == keeps { m } else { x })
         })
     });
@@ -2131,7 +2260,7 @@ fn flexible_weights(
     let (_, args) = g.args_of(id);
     let mut masses = Vec::with_capacity(heads);
     for &v in &args[args.len() - heads..] {
-        let p = g.num(v).map(Num::float).ok_or_else(|| {
+        let p = g.num(v).ok().map(Num::float).ok_or_else(|| {
             GroundError::Unsupported(format!(
                 "a probability that is not a number, in an instance of {clause}"
             ))
@@ -4021,29 +4150,41 @@ fn take_once(
         }
         ILit::Cmp(op, a, b) => {
             let arithmetic = op.arithmetic();
-            match (side(g, a, subst, arithmetic), side(g, b, subst, arithmetic)) {
-                (Some(x), Some(y)) => compare(g, *op, x, y),
-                (None, Some(y)) if *op == CmpOp::Eq => match a.as_arg() {
+            let sides = [side(g, a, subst, arithmetic), side(g, b, subst, arithmetic)];
+            let [x, y] = sides.map(|s| s.map_err(NoValue::error));
+            match (x, y) {
+                (Err(Some(e)), _) | (_, Err(Some(e))) => {
+                    g.fail(e);
+                    false
+                }
+                (Ok(x), Ok(y)) => compare(g, *op, x, y),
+                (Err(None), Ok(y)) if *op == CmpOp::Eq => match a.as_arg() {
                     Some(Arg::Var(v)) => {
                         bind(subst, trail, *v, y);
                         true
                     }
                     _ => false,
                 },
-                (Some(x), None) if *op == CmpOp::Eq => match b.as_arg() {
+                (Ok(x), Err(None)) if *op == CmpOp::Eq => match b.as_arg() {
                     Some(Arg::Var(v)) => {
                         bind(subst, trail, *v, x);
                         true
                     }
                     _ => false,
                 },
-                // Undefined arithmetic (or an unbound side) fails the literal.
+                // An unbound side fails the literal.
                 _ => false,
             }
         }
         ILit::Is(v, e) => {
-            let Some(x) = eval_num(g, e, subst).map(|n| n.rounded().val()) else {
-                return false;
+            let x = match eval_num(g, e, subst) {
+                Ok(n) => n.rounded().val(),
+                Err(why) => {
+                    if let Some(e) = why.error() {
+                        g.fail(e);
+                    }
+                    return false;
+                }
             };
             unify_args(std::slice::from_ref(v), &[x], subst, trail)
         }

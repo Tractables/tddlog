@@ -8,6 +8,7 @@ mod common;
 mod layouts;
 
 mod ad_tails;
+mod arithmetic;
 mod binary;
 mod binary_parent;
 mod circulette;
