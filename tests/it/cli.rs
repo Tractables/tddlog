@@ -1,7 +1,7 @@
 //! The command line: the answer lines, `--precision`, `--ground`,
 //! `--evidence-probability`, the option errors, which exit with status 2
-//! before the program is read, and the walk through `examples/alarm.pl` in
-//! docs/design.md.
+//! before the program is read, the walk through `examples/alarm.pl` in
+//! docs/design.md, and a reader that closes stdout early.
 use std::process::{Command, Output};
 
 fn tddlog(args: &[&str]) -> Output {
@@ -667,4 +667,40 @@ fn the_design_pages_walk_through_alarm_matches_the_binary() {
         "{}",
         stdout(&out)
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reader_that_stops_after_one_line_ends_the_run_without_a_panic() {
+    // `tddlog ... | head -1`: the reader closes the pipe after one line, and
+    // the binary ends as other Unix tools do, by SIGPIPE, with nothing on
+    // stderr. Each output is larger than a pipe's buffer (64 KiB), so the
+    // binary still writes after the reader has gone.
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Stdio;
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli_closed_stdout.pl");
+    let program: String = (0..8000)
+        .map(|i| format!("0.5::p({i}).\nquery(p({i})).\n"))
+        .collect();
+    std::fs::write(&path, program).unwrap();
+    let path = path.to_str().unwrap();
+    for args in [&[][..], &["--ground"], &["--cnf"]] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tddlog"))
+            .args(args)
+            .arg(path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(!line.is_empty(), "{args:?}");
+        drop(reader);
+        let out = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.is_empty(), "{args:?}: {stderr}");
+        assert_eq!(out.status.signal(), Some(13), "{args:?}: {:?}", out.status);
+    }
 }

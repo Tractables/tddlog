@@ -331,6 +331,16 @@ fn once<T>(slot: &mut Option<T>, value: T, option: &str) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    // A reader that stops early, such as `head` or a pager that quit,
+    // closes stdout. Rust starts a program with SIGPIPE ignored, so each
+    // write after that fails and `print!` panics. With the default action
+    // restored the process ends by SIGPIPE at the first such write, as
+    // other Unix tools do, without a message and without computing output
+    // nobody reads; this covers every write to stdout and stderr at once.
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     budget::limit_to_cgroups();
     #[cfg(unix)]
     alloc::end_refusals_as_errors(format!("{}\n", refused()));
