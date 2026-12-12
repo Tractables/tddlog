@@ -452,9 +452,16 @@ impl Network {
     }
 
     /// Each variable after its parents, depth first from each variable in
-    /// turn, the parents in their table's order.
-    fn topological(&self, tables: &[&Table]) -> Vec<usize> {
-        parent_postorder(self.names.len(), |v| &tables[v].parents).0
+    /// turn, the parents in their table's order; an error where a variable
+    /// is its own ancestor, which no Bayesian network has.
+    fn topological(&self, tables: &[&Table]) -> Result<Vec<usize>, String> {
+        match parent_postorder(self.names.len(), |v| &tables[v].parents) {
+            (order, None) => Ok(order),
+            (_, Some(v)) => Err(format!(
+                "{} is its own ancestor: the tables' parents make a cycle",
+                self.names[v]
+            )),
+        }
     }
 
     /// The variables `queries` asks, observed or not.
@@ -506,7 +513,7 @@ impl Network {
         }
         let start = out.len();
         let (mut row, mut head) = (Vec::new(), String::new());
-        for v in self.topological(&tables) {
+        for v in self.topological(&tables)? {
             let t = tables[v];
             let (k, m) = (self.values[v].len(), t.parents.len());
             // The last row's numbers: a row as the last one has its head.
@@ -615,15 +622,16 @@ impl Network {
 }
 
 /// Each variable of `0..n` after its parents, depth first from each
-/// variable in turn, with the parents in `parents_of(v)`'s order, and
-/// whether the parent relation is acyclic. A stack, not recursion: a
-/// chain of ancestors can be as long as the network.
+/// variable in turn, with the parents in `parents_of(v)`'s order, and a
+/// variable that is its own ancestor, where the parent relation has a
+/// cycle. A stack, not recursion: a chain of ancestors can be as long as
+/// the network.
 pub(super) fn parent_postorder<'a>(
     n: usize,
     parents_of: impl Fn(usize) -> &'a [usize],
-) -> (Vec<usize>, bool) {
+) -> (Vec<usize>, Option<usize>) {
     let mut state = vec![0u8; n]; // 0 unseen, 1 on the path, 2 done
-    let mut acyclic = true;
+    let mut cycle = None;
     let mut out = Vec::with_capacity(n);
     for root in 0..n {
         if state[root] != 0 {
@@ -646,12 +654,12 @@ pub(super) fn parent_postorder<'a>(
                     state[p] = 1;
                     stack.push((p, 0));
                 }
-                1 => acyclic = false,
+                1 => cycle = cycle.or(Some(p)),
                 _ => {}
             }
         }
     }
-    (out, acyclic)
+    (out, cycle)
 }
 
 /// A name as the program writes it: lowercased, every character but

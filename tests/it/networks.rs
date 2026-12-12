@@ -738,3 +738,12 @@ fn a_hugin_node_without_states_is_refused() {
     assert_refused(text, Format::Hugin, "line 3: A has no values");
 }
 
+// A BAYES file whose functions make a cycle (x0 | x1 and x1 | x0) is no
+// Bayesian network; read as a program it would be a positive loop, and
+// every value of both variables would get probability 0.
+#[test]
+fn a_cyclic_bayes_uai_file_is_refused() {
+    let text = "BAYES 2 2 2 2 2 1 0 2 0 1 4 0.5 0.5 0.5 0.5 4 0.5 0.5 0.5 0.5";
+    assert_refused(text, Format::Uai, "x0 is its own ancestor");
+}
+

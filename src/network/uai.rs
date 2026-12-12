@@ -395,6 +395,7 @@ fn conditional_tables(
     // meets no variable on its own path.
     super::parent_postorder(n, |v| &out[v].0[..out[v].0.len() - 1])
         .1
+        .is_none()
         .then_some(out)
 }
 
