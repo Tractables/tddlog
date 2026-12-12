@@ -123,7 +123,8 @@ ctest --test-dir build/c -C Release --output-on-failure
 cmake --install build/c --config Release --prefix /your/install/prefix
 ```
 
-The installation is laid out as the archive above. Without CMake, as on
+The installation is laid out as the archive above, with the shared library
+alone; the static library is built as below. Without CMake, as on
 Windows, cargo builds the libraries in `bindings/c/target/release`, and
 the header is `bindings/c/include/tddlog.h`:
 
