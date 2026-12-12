@@ -2,12 +2,13 @@
 //! a, b }; }` and `probability ( X | P1, P2 ) { (u1, u2) 0.1, 0.9; ... }`,
 //! a root's row written `table 0.3, 0.7;`. A comment runs from `//` to the
 //! end of the line. A row of the same parents' values twice keeps the
-//! first's place and the second's numbers.
+//! first's place and the second's numbers; a row left out, or a second
+//! block for a variable, is an error.
 
 use std::collections::HashMap;
 
 use super::scan::{
-    names_before_brace, occurrences, paren_blocks, probability, skip_space, space, strip,
+    line_of, names_before_brace, occurrences, paren_blocks, probability, skip_space, space, strip,
 };
 use super::{Network, Table};
 
@@ -25,14 +26,17 @@ pub(super) fn parse(text: &str) -> Result<Network, String> {
                         values.len()
                     ));
                 }
-                network.declare(name, values)?;
+                network
+                    .declare(name, values)
+                    .map_err(|e| format!("line {}: {e}", line_of(&text, name)))?;
                 pos = end;
             }
             None => pos = at + 1,
         }
     }
     for (head, body) in paren_blocks(&text, "probability", false) {
-        read_probability(&mut network, head, body)?;
+        read_probability(&mut network, head, body)
+            .map_err(|e| format!("line {}: {e}", line_of(&text, head)))?;
     }
     Ok(network)
 }
@@ -98,6 +102,9 @@ fn declaration(text: &str, i: usize) -> Option<(&str, &str, usize)> {
 /// P1, P2`, and its rows.
 fn read_probability(network: &mut Network, head: &str, body: &str) -> Result<(), String> {
     let (name, v, parents) = network.parse_table_head(head, |p| p.split(','))?;
+    if network.tables[v].is_some() {
+        return Err(format!("{name}: a second probability block"));
+    }
     let k = network.values[v].len();
     let mut table = Table {
         parents,
@@ -151,6 +158,24 @@ fn read_probability(network: &mut Network, head: &str, body: &str) -> Result<(),
                 table.probs.extend(probs);
             }
         }
+    }
+    // A row left out would read as no rule for those parents' values, and
+    // the variable's values would sum to less than one there.
+    let m = table.parents.len();
+    if m == 0 && place.is_empty() {
+        return Err(format!("{name}: no `table` row"));
+    }
+    let all = network.assignments(&table.parents);
+    if let Some(key) = all
+        .chunks(m.max(1))
+        .find(|key| m > 0 && !place.contains_key(*key))
+    {
+        let values: Vec<&str> = key
+            .iter()
+            .zip(&table.parents)
+            .map(|(&u, &p)| network.values[p][u as usize].as_str())
+            .collect();
+        return Err(format!("{name}: no row for ({})", values.join(", ")));
     }
     network.tables[v] = Some(table);
     Ok(())

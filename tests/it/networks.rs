@@ -747,3 +747,28 @@ fn a_cyclic_bayes_uai_file_is_refused() {
     assert_refused(text, Format::Uai, "x0 is its own ancestor");
 }
 
+// A BIF table that leaves out a row of its parents' values (b given a = f)
+// would read as no rule for that row, b(t) and b(f) summing to 0.3.
+#[test]
+fn a_bif_table_without_a_row_is_refused() {
+    let text = "network n { }\n\
+        variable a { type discrete [ 2 ] { t, f }; }\n\
+        variable b { type discrete [ 2 ] { t, f }; }\n\
+        probability ( a ) { table 0.3, 0.7; }\n\
+        probability ( b | a ) { (t) 0.9, 0.1; }\n";
+    assert_refused(text, Format::Bif, "line 5: b: no row for (f)");
+    let text = "network n { }\n\
+        variable a { type discrete [ 2 ] { t, f }; }\n\
+        probability ( a ) { }\n";
+    assert_refused(text, Format::Bif, "line 3: a: no `table` row");
+}
+
+// A second `probability ( a )` block would replace the first.
+#[test]
+fn a_bif_variable_with_two_tables_is_refused() {
+    let text = "network n { }\n\
+        variable a { type discrete [ 2 ] { t, f }; }\n\
+        probability ( a ) { table 0.3, 0.7; }\n\
+        probability ( a ) { table 0.6, 0.4; }\n";
+    assert_refused(text, Format::Bif, "line 4: a: a second probability block");
+}
