@@ -1,5 +1,5 @@
 //! The lists a findall gives: one function for the bottom-up grounder
-//! ([`super::collect`]) and the top-down resolution ([`super::topdown`]).
+//! ([`super::walk::collect`]) and the top-down resolution ([`super::topdown`]).
 //!
 //! ProbLog lists a findall's solutions once per proof, a refutation of the
 //! goal by resolution, and where the goal reads probabilistic facts, the

@@ -46,7 +46,7 @@
 //!   alone), and the branch ends there, as in ProbLog's grounding. Called
 //!   with variables, as ProbLog calls it, it reads every answer.
 //! - `is/2`, the comparisons and the list built-ins are the engine's
-//!   ([`super::solutions`]), on the values of ground terms. Prolog's
+//!   ([`super::builtins::solutions`]), on the values of ground terms. Prolog's
 //!   `length/2` also makes a list of fresh variables.
 //! - A findall calls its goal with its shared variables bound to ground
 //!   terms, and lists the solutions of the complete table as the engine
@@ -74,8 +74,10 @@ use std::sync::{Arc, LazyLock};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::builtins::solutions;
 use super::lists::{self, Step};
-use super::{GroundError, Grounder, Prob, Val, Weights, compare, ground_normalized, solutions};
+use super::terms::{Val, compare};
+use super::{GroundError, Grounder, Prob, Weights, ground_normalized};
 use crate::ground::GroundProgram;
 use crate::ground::normalize::{Driver, NormProgram};
 use crate::syntax::{Args, Atom, Builtin, Clause, CmpOp, Compound, Gather, Literal, Name, Term};
