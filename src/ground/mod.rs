@@ -348,6 +348,41 @@ fn ground_norm(
     keep: usize,
     written: &Arc<FxHashSet<Name>>,
 ) -> Result<(GroundProgram, usize, Option<Simplified>), GroundError> {
+    // The routes other than top-down evaluate a rule for every binding of
+    // the literals they join, where ProbLog calls only what its queries
+    // and evidence reach: `p(X) :- q(X), Y is 1/X` with `q(0)` is refused
+    // there even where only `p(1)` is asked. Where such a route stops on
+    // an arithmetic error, the program is resolved top-down from its
+    // queries, as ProbLog resolves it, and the error stands only if that
+    // resolution reaches it too (or cannot finish).
+    let mut top_down = false;
+    let mut gp = match route(norm, bound, &mut top_down) {
+        Err(GroundError::Arithmetic(e)) if !top_down => {
+            match engine::topdown::ground(norm, bound) {
+                Err(reached @ GroundError::Arithmetic(_)) => return Err(reached),
+                Err(_) => return Err(GroundError::Arithmetic(e)),
+                Ok(gp) => gp,
+            }
+        }
+        routed => routed?,
+    };
+    gp.written = Arc::clone(written);
+    let size = gp.size();
+    let (gp, kept) = finish_keeping(gp, opts, keep);
+    Ok((gp, size, kept))
+}
+
+/// The ground program of `norm` on the route [`ground_norm`] chooses;
+/// `top_down` is set where it resolved the program from its queries.
+fn route(
+    norm: &normalize::NormProgram,
+    bound: Option<usize>,
+    top_down: &mut bool,
+) -> Result<GroundProgram, GroundError> {
+    let mut resolve = || {
+        *top_down = true;
+        engine::topdown::ground(norm, bound)
+    };
     // A program may be non-stratified, by itself or through the rewrite: a
     // recursive component with internal negation is then grounded as it is,
     // its negative literals read as unknown, and left to the compiler's
@@ -380,10 +415,10 @@ fn ground_norm(
     // ([`modes`]). One whose queries reach an arithmetic literal or a call
     // of a goal with a variable free there is refused, as ProbLog stops
     // on it.
-    let mut gp = if magic::is_ground(norm) {
+    Ok(if magic::is_ground(norm) {
         engine::ground_normalized(norm, bound)?
     } else if modes::tests_unbound(norm)? {
-        engine::topdown::ground(norm, bound)?
+        resolve()?
     } else {
         let plain = engine::safe(norm);
         let levelled = if plain {
@@ -398,7 +433,7 @@ fn ground_norm(
             gp
         } else {
             match magic::rewrite(norm).filter(|r| engine::safe(&r.program)) {
-                Some(r) if r.top_down => engine::topdown::ground(norm, bound)?,
+                Some(r) if r.top_down => resolve()?,
                 Some(r) => match engine::ground_normalized(&r.program, bound) {
                     Ok(gp) => gp,
                     Err(
@@ -413,20 +448,14 @@ fn ground_norm(
                     // loop through a findall that the program does not
                     // have, which its resolution from the queries does not
                     // close.
-                    Err(e @ GroundError::Unsupported(_)) => {
-                        engine::topdown::ground(norm, bound).map_err(|_| e)?
-                    }
+                    Err(e @ GroundError::Unsupported(_)) => resolve().map_err(|_| e)?,
                     Err(e) => return Err(e),
                 },
                 None if plain => engine::ground_normalized(norm, bound)?,
-                None => engine::topdown::ground(norm, bound)?,
+                None => resolve()?,
             }
         }
-    };
-    gp.written = Arc::clone(written);
-    let size = gp.size();
-    let (gp, kept) = finish_keeping(gp, opts, keep);
-    Ok((gp, size, kept))
+    })
 }
 
 /// The names starting with `$` that `program` defines
@@ -1038,11 +1067,12 @@ mod tests {
         if let Some(levels) = engine::ground_by_levels(&norm, None).transpose() {
             out.push(("levels", levels.map(drop)));
         }
-        let rewritten = magic::rewrite(&norm).expect("rewrites").program;
-        out.push((
-            "magic",
-            engine::ground_normalized(&rewritten, None).map(drop),
-        ));
+        if let Some(rewritten) = magic::rewrite(&norm) {
+            out.push((
+                "magic",
+                engine::ground_normalized(&rewritten.program, None).map(drop),
+            ));
+        }
         out.push(("top-down", engine::topdown::ground(&norm, None).map(drop)));
         out.push((
             "pipeline",
@@ -1093,6 +1123,61 @@ mod tests {
                     matches!(&got, Err(super::GroundError::Arithmetic(e)) if e.contains("division by zero")),
                     "{route}: {reached}: {got:?}"
                 );
+            }
+        }
+    }
+
+    /// ProbLog calls a rule only with the bindings its queries and evidence
+    /// ask for, where the routes without demand (plain, levels, a program
+    /// without variables, a predicate the rewrite reads as given) and a
+    /// demand that drops a failing guard evaluate others: `p(1)` must not
+    /// stop on `p(0)`'s division by zero, and `p(X)` must (ProbLog 2.3.0).
+    /// Top-down and the pipeline give ProbLog's outcome on each; the other
+    /// routes are printed, not asserted.
+    #[test]
+    fn an_arithmetic_error_no_query_reaches_does_not_stop_the_grounding() {
+        let p = "q(0). q(1). 0.5::e. p(X) :- q(X), Y is 1/X, e. ";
+        let programs = [
+            (format!("{p} query(p(1))."), true),
+            (format!("{p} r(X) :- p(X). query(r(1))."), true),
+            (format!("{p} s(1). r :- s(X), p(X). query(r)."), true),
+            (format!("{p} evidence(p(1)). query(e)."), true),
+            (
+                "0.5::e. p(0) :- 1/0 > 0, e. p(1) :- e. query(p(1)).".into(),
+                true,
+            ),
+            (
+                "s(0,0). s(0,1). 0.5::e.
+                 s(T,X) :- s(T0,X), T0 < 3, T is T0+1, Y is 1/X, e.
+                 query(s(3,1))."
+                    .into(),
+                true,
+            ),
+            (
+                "b(0). b(1). c(0). 0.5::e. p(X) :- b(X), Y is 1/X, e.
+                 r :- c(W), W > 0, b(X), p(X). query(r)."
+                    .into(),
+                true,
+            ),
+            (format!("{p} query(p(X))."), false),
+            (format!("{p} r(X) :- p(X). query(r(X))."), false),
+        ];
+        for (source, answered) in &programs {
+            for (route, got) in on_each_route(source) {
+                eprintln!(
+                    "{route}: {}: {source}",
+                    if got.is_ok() { "ok" } else { "error" }
+                );
+                if route == "top-down" || route == "pipeline" {
+                    match got {
+                        Ok(()) => assert!(answered, "{route}: {source}: answered"),
+                        Err(super::GroundError::Arithmetic(e)) => {
+                            assert!(!answered, "{route}: {source}: {e}");
+                            assert!(e.contains("division by zero"), "{route}: {source}: {e}");
+                        }
+                        Err(e) => panic!("{route}: {source}: {e:?}"),
+                    }
+                }
             }
         }
     }

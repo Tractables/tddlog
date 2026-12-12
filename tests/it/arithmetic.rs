@@ -136,6 +136,41 @@ fn a_division_behind_a_guard_on_another_variable_is_refused_only_past_it() {
     );
 }
 
+// ProbLog calls a rule only with the bindings its queries and evidence ask
+// for: `p(1)` does not call `p(0)`, whose body divides by zero, and a guard
+// that fails before a call keeps the call from being made. The grounder
+// evaluates every binding the facts give, by levels, as a program without
+// variables, or on a predicate the demand does not reach; there it must
+// not refuse the program for what no query asks. A query with `X` free
+// calls `p(0)`, and ProbLog stops there.
+#[test]
+fn a_division_by_zero_no_query_calls_is_not_refused() {
+    let p = "q(0). q(1). 0.5::e.\np(X) :- q(X), Y is 1/X, e.\n";
+    assert_query(&format!("{p}query(p(1))."), 0.5);
+    assert_query(&format!("{p}r(X) :- p(X).\nquery(r(1))."), 0.5);
+    assert_query(&format!("{p}s(1).\nr :- s(X), p(X).\nquery(r)."), 0.5);
+    assert_query(&format!("{p}evidence(p(1)).\nquery(e)."), 1.0);
+    assert_query(
+        "0.5::e.\np(0) :- 1/0 > 0, e.\np(1) :- e.\nquery(p(1)).",
+        0.5,
+    );
+    assert_query(
+        "s(0,0). s(0,1). 0.5::e.\n\
+         s(T,X) :- s(T0,X), T0 < 3, T is T0+1, Y is 1/X, e.\nquery(s(3,1)).",
+        0.5,
+    );
+    assert_query(
+        "b(0). b(1). c(0). 0.5::e.\np(X) :- b(X), Y is 1/X, e.\n\
+         r :- c(W), W > 0, b(X), p(X).\nquery(r).",
+        0.0,
+    );
+    assert_refused(&format!("{p}query(p(X))."), "1 / 0: division by zero");
+    assert_refused(
+        &format!("{p}r(X) :- p(X).\nquery(r(X))."),
+        "1 / 0: division by zero",
+    );
+}
+
 // A term bound at run time to a function tddlog does not compute (`round/1`,
 // which ProbLog does) is refused, as it is where written in place; ProbLog
 // stops on one it does not know either.
