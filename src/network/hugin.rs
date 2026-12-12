@@ -7,7 +7,7 @@
 
 use super::Network;
 use super::scan::{
-    fields, names_before_brace, numbers, occurrences, paren_blocks, skip_space, space,
+    fields, line_of, names_before_brace, numbers, occurrences, paren_blocks, skip_space, space,
 };
 
 pub(super) fn parse(text: &str) -> Result<Network, String> {
@@ -15,7 +15,9 @@ pub(super) fn parse(text: &str) -> Result<Network, String> {
     let mut network = Network::default();
     for (name, body) in blocks(&text, "node") {
         if let Some(values) = states(body) {
-            network.declare(name, values)?;
+            network
+                .declare(name, values)
+                .map_err(|e| format!("line {}: {e}", line_of(&text, name)))?;
         }
     }
     for (head, body) in paren_blocks(&text, "potential", true) {

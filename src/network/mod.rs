@@ -303,9 +303,12 @@ struct Table {
 }
 
 impl Network {
-    /// Declares a variable with its values; a second declaration of a name
-    /// is an error.
+    /// Declares a variable with its values; a second declaration of a name,
+    /// or a variable of no values, is an error.
     fn declare(&mut self, name: &str, values: Vec<String>) -> Result<usize, String> {
+        if values.is_empty() {
+            return Err(format!("{name} has no values"));
+        }
         let v = self.names.len();
         if self.index.insert(name.to_string(), v).is_some() {
             return Err(format!("{name} is declared twice"));

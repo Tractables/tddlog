@@ -711,3 +711,30 @@ fn network_options_fail_where_they_would_do_nothing() {
         );
     }
 }
+
+/// The program of a network file's `text`, or the error it is refused with.
+fn read_text(text: &str, format: Format) -> Result<String, String> {
+    let options = ReadOptions {
+        whole: true,
+        ..ReadOptions::default()
+    };
+    network::read(text.as_bytes(), format, &options).map(|n| n.program)
+}
+
+/// Asserts that `text` is refused with an error that says `why`.
+fn assert_refused(text: &str, format: Format, why: &str) {
+    let read = std::panic::catch_unwind(|| read_text(text, format));
+    match read {
+        Ok(Err(e)) => assert!(e.contains(why), "{text}: {e}"),
+        other => panic!("{text}: {other:?}"),
+    }
+}
+
+// A Hugin node with no states would be a variable of no values, whose rows
+// cannot be cut.
+#[test]
+fn a_hugin_node_without_states_is_refused() {
+    let text = "net { }\n\nnode A { states = (); }\npotential ( A ) { data = (); }\n";
+    assert_refused(text, Format::Hugin, "line 3: A has no values");
+}
+

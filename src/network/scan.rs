@@ -13,6 +13,17 @@ pub(super) fn strip(s: &str) -> &str {
     s.trim_matches(space)
 }
 
+/// The line, counted from 1, that the slice `part` of `text` starts on.
+/// The readers' comment strippers keep every newline, so a line of the
+/// stripped text is the file's.
+pub(super) fn line_of(text: &str, part: &str) -> usize {
+    let at = (part.as_ptr() as usize).saturating_sub(text.as_ptr() as usize);
+    1 + text.as_bytes()[..at.min(text.len())]
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count()
+}
+
 /// The index of the first character at or after `i` that is not white
 /// space.
 pub(super) fn skip_space(s: &str, i: usize) -> usize {
