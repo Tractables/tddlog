@@ -116,6 +116,26 @@ fn a_division_that_proof_never_reaches_is_not_refused() {
     assert_query("0.5::q.\np(0).\nr(X) :- p(Y), X is 1/Y.\nquery(q).", 0.5);
 }
 
+// ProbLog reads a body left to right: a guard on another variable written
+// before the division keeps it from being made, though the grounder joins
+// the division first. Where the guard holds, the division by zero is
+// refused, also where the grounder finds the tuples of `d` by the value of
+// `4/X` that the test compares with.
+#[test]
+fn a_division_behind_a_guard_on_another_variable_is_refused_only_past_it() {
+    let source =
+        "b(0). b(2). c(0). 0.5::e.\nq :- b(X), c(W), W > 0, Z is 4/X, Z > 1, e.\nquery(q).";
+    assert_query(source, 0.0);
+    assert_refused(
+        &source.replace("c(0).", "c(0). c(1)."),
+        "4 / 0: division by zero",
+    );
+    assert_refused(
+        "d(0). d(2). r(2). 0.5::e.\nq :- r(V), d(X), V is 4/X, e.\nquery(q).",
+        "4 / 0: division by zero",
+    );
+}
+
 // A term bound at run time to a function tddlog does not compute (`round/1`,
 // which ProbLog does) is refused, as it is where written in place; ProbLog
 // stops on one it does not know either.

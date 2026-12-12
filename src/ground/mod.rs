@@ -1026,4 +1026,74 @@ mod tests {
         assert!(atoms.len() >= 36, "{}", atoms.len());
         assert_eq!(eq.len(), atoms.len());
     }
+    /// `source` ground on each route that takes it: as it stands, by
+    /// levels where its recursion has them, after the magic rewrite,
+    /// top-down, and through the whole pipeline.
+    fn on_each_route(source: &str) -> Vec<(&'static str, Result<(), super::GroundError>)> {
+        use super::{engine, magic, normalize, terms};
+        let program = crate::syntax::parse_program(source).expect("parses");
+        let (lowered, counted) = terms::lower(&program).expect("lowers");
+        let norm = normalize::normalize(&lowered, counted).expect("normalizes");
+        let mut out = vec![("plain", engine::ground_normalized(&norm, None).map(drop))];
+        if let Some(levels) = engine::ground_by_levels(&norm, None).transpose() {
+            out.push(("levels", levels.map(drop)));
+        }
+        let rewritten = magic::rewrite(&norm).expect("rewrites").program;
+        out.push((
+            "magic",
+            engine::ground_normalized(&rewritten, None).map(drop),
+        ));
+        out.push(("top-down", engine::topdown::ground(&norm, None).map(drop)));
+        out.push((
+            "pipeline",
+            ground(&program, &GroundOptions::default()).map(drop),
+        ));
+        out
+    }
+
+    /// ProbLog reads a body in the order of the clause, and stops with an
+    /// arithmetic error only for a binding that every literal before the
+    /// arithmetic accepts. The grounder may evaluate `Z is 4/X` before the
+    /// guard `W > 0` written before it, which reads another variable; with
+    /// no `W > 0` it must not stop on `X = 0`, on any route, and with one
+    /// it must (ProbLog 2.3.0: `q` 0, else "Division by zero"). The
+    /// programs: a rule, the guard in a rule whose demand drops it, a loop
+    /// ground by levels, and a recursion whose rounds join from the
+    /// recursive atom, written second.
+    #[test]
+    fn an_arithmetic_error_is_raised_only_where_the_literals_before_it_hold() {
+        let programs = [
+            "b(0). b(2). c(0). 0.5::e.
+             q :- b(X), c(W), W > 0, Z is 4/X, Z > 1, e.
+             query(q).",
+            "b(0). b(2). c(0). t(2). 0.5::e.
+             r(Z) :- t(Z), e.
+             q :- c(W), W > 0, b(X), Z is 4/X, r(Z).
+             query(q).",
+            "b(0). b(2). c(0). 0.5::e.
+             s(0).
+             s(T) :- s(T0), T0 < 3, b(X), c(W), W > 0, Z is 4/X, Z > 1, e, T is T0 + 1.
+             query(s(3)).",
+            "e(1,2). e(2,3). b(0). b(2). c(0). 0.5::f.
+             p(X,Y) :- e(X,Y), f.
+             p(X,Y) :- e(Z,Y), p(X,Z), b(V), c(W), W > 0, U is 4/V, U > 1.
+             query(p(1,3)).",
+        ];
+        for (k, source) in programs.iter().enumerate() {
+            let routes = on_each_route(source);
+            if k == 2 {
+                assert!(routes.iter().any(|(r, _)| *r == "levels"), "{source}");
+            }
+            for (route, got) in routes {
+                assert!(got.is_ok(), "{route}: {source}: {got:?}");
+            }
+            let reached = source.replace("c(0).", "c(0). c(1).");
+            for (route, got) in on_each_route(&reached) {
+                assert!(
+                    matches!(&got, Err(super::GroundError::Arithmetic(e)) if e.contains("division by zero")),
+                    "{route}: {reached}: {got:?}"
+                );
+            }
+        }
+    }
 }

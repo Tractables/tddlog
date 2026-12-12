@@ -506,6 +506,10 @@ struct IRule {
     /// Body literals, reordered so every negative/comparison literal comes
     /// right after the positive literals that bind its variables.
     body: Vec<ILit>,
+    /// The place in the clause of each literal of `body`: ProbLog reads a
+    /// body in the clause's order, which says where an arithmetic error
+    /// is raised ([`defer`]).
+    source: Vec<usize>,
     /// The key of each positive literal of `body`, where it has one
     /// ([`IsKey`]).
     keys: Vec<Option<IsKey>>,
@@ -649,8 +653,14 @@ struct Relation {
     /// tuples up by ([`IsKey`]), the tuple indices by the value it evaluates
     /// to, and the number of tuples indexed: built when a join first looks
     /// up by it, as `index` is ([`keyed`]).
-    keyed: Vec<(IExpr, FxHashMap<Val, Vec<usize>>, usize)>,
+    /// `None` in place of the lists where the expression is undefined
+    /// over some tuple: the test raises ProbLog's error for that tuple, if
+    /// the walk reaches it, and a key would pass the tuple over.
+    keyed: Vec<(IExpr, Option<Postings>, usize)>,
 }
+
+/// Tuple indices by a value.
+type Postings = FxHashMap<Val, Vec<usize>>;
 
 impl Relation {
     fn new(arity: usize) -> Relation {
@@ -766,23 +776,23 @@ impl Relation {
         bound
             .iter()
             .map(|(pos, v)| slice(index[*pos].get(v), (s, e)))
-            .chain(key.map(|(k, x)| slice(keyed[k].1.get(&x), (s, e))))
+            .chain(key.and_then(|(k, x)| Some(slice(keyed[k].1.as_ref()?.get(&x), (s, e)))))
             .min_by_key(|l| l.len())
-            .expect("a bound position or a key")
-            .to_vec()
+            .map_or_else(|| (s..e).collect(), <[usize]>::to_vec)
     }
 }
 
 /// The place of `expr` in `p`'s [`Relation::keyed`], every tuple indexed
 /// there by the value `expr` evaluates to over its arguments, as `V is E`
-/// evaluates it: a tuple over which it is undefined is in no list, as the
-/// test fails for it.
+/// evaluates it, unless it is undefined over some tuple: the test that
+/// raises the error for that tuple then reads every tuple.
 fn keyed(g: &mut Grounder, p: PredId, expr: &IExpr) -> usize {
     let rel = &mut g.rels[p as usize];
     let k = match rel.keyed.iter().position(|(e, ..)| e == expr) {
         Some(k) => k,
         None => {
-            rel.keyed.push((expr.clone(), FxHashMap::default(), 0));
+            rel.keyed
+                .push((expr.clone(), Some(FxHashMap::default()), 0));
             rel.keyed.len() - 1
         }
     };
@@ -791,20 +801,25 @@ fn keyed(g: &mut Grounder, p: PredId, expr: &IExpr) -> usize {
         return k;
     }
     let mut args = vec![None; rel.arity];
-    let values: Vec<(Val, usize)> = (rel.keyed[k].2..rel.len())
-        .filter_map(|t| {
+    // Every argument is bound: an expression without a value is undefined.
+    let values: Option<Vec<(Val, usize)>> = (rel.keyed[k].2..rel.len())
+        .map(|t| {
             for (a, v) in args.iter_mut().zip(rel.tuple(t)) {
                 *a = Some(*v);
             }
-            eval_num(g, expr, &args)
-                .ok()
-                .map(|n| (n.rounded().val(), t))
+            let n = eval_num(g, expr, &args).ok()?;
+            Some((n.rounded().val(), t))
         })
         .collect();
     let n = rel.len();
-    let (_, by_value, indexed) = &mut g.rels[p as usize].keyed[k];
-    for (x, t) in values {
-        by_value.entry(x).or_default().push(t);
+    let (_, lists, indexed) = &mut g.rels[p as usize].keyed[k];
+    match (lists.as_mut(), values) {
+        (Some(by_value), Some(values)) => {
+            for (x, t) in values {
+                by_value.entry(x).or_default().push(t);
+            }
+        }
+        _ => *lists = None,
     }
     *indexed = n;
     k
@@ -1566,6 +1581,7 @@ fn compile_rule<'a>(
         head: (head_pred, head_args),
         keys: keys(&body),
         body,
+        source: ordered,
         num_vars: vars.len() as u32,
         counted,
     })
@@ -3460,6 +3476,7 @@ fn walk_rule(g: &mut Grounder, rule: &IRule, delta: Option<(usize, (usize, usize
     w.body_atoms.clear();
     w.trail.clear();
     w.choices.clear();
+    w.deferred.clear();
     ground_body(g, rule, delta, &mut w);
     g.walk = w;
 }
@@ -3559,6 +3576,7 @@ fn from_delta(g: &Grounder, r: usize, i: usize) -> FromDelta {
             head: rule.head.clone(),
             keys,
             body,
+            source: ordered,
             num_vars: rule.num_vars,
             counted,
         },
@@ -3621,7 +3639,8 @@ fn from_pays(g: &mut Grounder, v: &FromDelta, (s, e): (usize, usize)) -> bool {
             if let Some(expr) = key {
                 let k = keyed(g, *q, expr);
                 let rel = &g.rels[*q as usize];
-                each = each.min(rel.len().div_ceil(rel.keyed[k].1.len().max(1)));
+                let values = rel.keyed[k].1.as_ref().map_or(1, |l| l.len());
+                each = each.min(rel.len().div_ceil(values.max(1)));
             }
             (e - s).saturating_mul(each)
         }
@@ -3722,6 +3741,20 @@ struct Walk {
     body_atoms: Vec<GLit>,
     trail: Vec<u32>,
     choices: Vec<Choice>,
+    /// The arithmetic errors taken back ([`defer`]), innermost last.
+    deferred: Vec<Deferred>,
+}
+
+/// An arithmetic error that a literal raised before the walk read every
+/// literal written before it, which ProbLog reads first: the walk goes on
+/// over those literals alone, and raises the error where they all hold.
+struct Deferred {
+    /// The number of choices made when it was raised: backtracking to an
+    /// earlier one drops it.
+    choices: usize,
+    /// The place in the clause of the literal that raised it.
+    at: usize,
+    error: GroundError,
 }
 
 /// Body literal `i` as a walk entered it: its alternatives not yet taken,
@@ -3788,10 +3821,27 @@ fn ground_body(
         if g.over() {
             return;
         }
+        let checking = w.deferred.last().map(|d| d.at);
         if i == rule.body.len() {
-            keep_walked(g, rule, &w.subst, &w.body_atoms);
+            match checking {
+                // The literals before the one that raised it all hold.
+                Some(_) => {
+                    let d = w.deferred.pop().expect("an error deferred");
+                    g.fail(d.error);
+                    return;
+                }
+                None => keep_walked(g, rule, &w.subst, &w.body_atoms),
+            }
+        } else if checking.is_some_and(|at| unchecked(g, rule, i, at, &w.subst)) {
+            i += 1;
+            continue;
         } else {
-            let alts = enter(g, rule, i, delta, &w.subst);
+            let clean = g.error.is_none();
+            let alts = enter(g, rule, i, delta, &w.subst, checking.is_some());
+            if clean && defer(g, rule, i, w.choices.len(), &mut w.deferred) {
+                i += 1;
+                continue;
+            }
             w.choices.push(Choice {
                 i,
                 alts,
@@ -3802,12 +3852,17 @@ fn ground_body(
         // The innermost choice's next alternative, the choices with none
         // left dropped.
         loop {
+            let n = w.choices.len();
             let Some(c) = w.choices.last_mut() else {
                 return;
             };
             unbind(&mut w.subst, &mut w.trail, c.trail);
             w.body_atoms.truncate(c.atoms);
-            if take(
+            while w.deferred.last().is_some_and(|d| d.choices >= n) {
+                w.deferred.pop();
+            }
+            let clean = g.error.is_none();
+            let took = take(
                 g,
                 rule,
                 c.i,
@@ -3815,13 +3870,66 @@ fn ground_body(
                 &mut w.subst,
                 &mut w.trail,
                 &mut w.body_atoms,
-            ) {
-                i = c.i + 1;
+            );
+            // A literal whose error is deferred passes, as one that held.
+            let at = c.i;
+            if (clean && defer(g, rule, at, n, &mut w.deferred)) || took {
+                i = at + 1;
                 break;
             }
             w.choices.pop();
         }
     }
+}
+
+/// Takes back the arithmetic error that literal `i` of `rule` raised,
+/// with `choices` choices made, where a literal written before it is
+/// walked after it: ProbLog, which reads the body in the clause's order,
+/// raises it only for a binding that every literal before it accepts, and
+/// the walk checks those first ([`Deferred`]). In the rule of a demand,
+/// which keeps of the literals before it only those that bear on what it
+/// demands, the error is not raised: the rule the demand was made from
+/// raises it, where its literals before it hold.
+fn defer(
+    g: &mut Grounder,
+    rule: &IRule,
+    i: usize,
+    choices: usize,
+    deferred: &mut Vec<Deferred>,
+) -> bool {
+    if !matches!(g.error, Some(GroundError::Arithmetic(_))) {
+        return false;
+    }
+    let demand = g.preds[rule.head.0 as usize].control;
+    let at = rule.source[i];
+    // A switch rejects no binding, whatever its place.
+    let read = |k: usize| {
+        rule.source[k] > at || matches!(rule.body[k], ILit::Switch(..) | ILit::NegSwitch(..))
+    };
+    if !demand && (i + 1..rule.body.len()).all(read) {
+        return false;
+    }
+    let error = g.error.take().expect("an arithmetic error");
+    if demand {
+        // The literal fails.
+        return false;
+    }
+    deferred.push(Deferred { choices, at, error });
+    true
+}
+
+/// Whether the walk that checks the literals written before the one at
+/// place `at` of the clause ([`Deferred`]) passes over literal `i`: a
+/// literal written after it, a switch, which rejects no binding, and a
+/// negation of an atom of the recursive component being ground whose
+/// possibility is not known yet, which ProbLog reads as possible.
+fn unchecked(g: &Grounder, rule: &IRule, i: usize, at: usize, subst: &[Option<Val>]) -> bool {
+    rule.source[i] >= at
+        || match &rule.body[i] {
+            ILit::Switch(..) | ILit::NegSwitch(..) => true,
+            ILit::Neg(p, args) => g.current_stratum.contains(p) && !g.complete(*p, args, subst),
+            _ => false,
+        }
 }
 
 /// Keeps the ground rule of `rule` that a walk found, its body literals
@@ -3893,6 +4001,7 @@ fn enter(
     i: usize,
     delta: Option<(usize, (usize, usize))>,
     subst: &[Option<Val>],
+    checking: bool,
 ) -> Alts {
     g.walked += 1;
     match &rule.body[i] {
@@ -3934,9 +4043,11 @@ fn enter(
                 .collect();
             // And by the value of the expression a later test computes
             // over the tuple, where the value it is tested against is bound
-            // ([`IsKey`]).
+            // ([`IsKey`]), but where the walk checks the literals before
+            // an error ([`Deferred`]), which may not reach the test.
             let key = rule.keys[i]
                 .as_ref()
+                .filter(|_| !checking)
                 .and_then(|key| Some((&key.expr, arg_val(&key.result, subst)?)))
                 .map(|(expr, x)| (keyed(g, *p, expr), x));
             let rel = &mut g.rels[*p as usize];
