@@ -34,10 +34,11 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_*.py'
 
   # The README promises Rust 1.88 or newer (Cargo.toml's rust-version);
-  # the job above runs the latest stable.
+  # the job above runs the toolchain rust-toolchain.toml pins. `+1.88`
+  # because that file would otherwise override the toolchain installed here.
   msrv:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.88
-      - run: cargo check --all-targets --locked
+      - run: cargo +1.88 check --all-targets --locked
