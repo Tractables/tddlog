@@ -412,14 +412,18 @@ impl<'a> Parser<'a> {
     fn id_atom(&mut self, name: &'a str, line: usize) -> Res<Kind<'a>> {
         let kind = match name {
             "flip" => {
-                if self.at(Tk::Op, "(") {
+                let paren = self.at(Tk::Op, "(");
+                if paren {
                     self.take();
-                    let p = self.float()?;
-                    self.op(")")?;
-                    Kind::Flip(p)
-                } else {
-                    Kind::Flip(self.float()?)
                 }
+                let p = self.float()?;
+                if !(0.0..=1.0).contains(&p) {
+                    return Err(fail(line, format!("flip {p}: a probability is in [0, 1]")));
+                }
+                if paren {
+                    self.op(")")?;
+                }
+                Kind::Flip(p)
             }
             "discrete" => {
                 self.op("(")?;

@@ -54,6 +54,26 @@ fn a_dice_program() {
     assert_close("walk.dice", &got, &dice, 1e-9);
 }
 
+/// A flip of a probability outside [0, 1] is refused at its line, as Dice
+/// refuses it; it would read as a constant `true` or `false`.
+#[test]
+fn a_dice_flip_outside_0_and_1_is_refused() {
+    for text in [
+        "let x = flip 0.5 in\nlet y = flip 1.5 in x",
+        "let x = flip(2) in x",
+    ] {
+        let read = tddlog::read(text.as_bytes(), Format::Dice, &ReadOptions::default());
+        match read {
+            Err(e @ Error::Parse(_)) => {
+                let line = if text.contains('\n') { 2 } else { 1 };
+                let e = e.to_string();
+                assert!(e.contains(&format!("line {line}: flip ")), "{text}: {e}");
+            }
+            other => panic!("{text}: {other:?}"),
+        }
+    }
+}
+
 /// tests/networks/asia.net with tests/networks/asia_leaves.inst, the evidence
 /// file a Hugin network reads: ProbLog's answers and P(e) on the program
 /// it is read as, tests/networks/bn_asia_evidence.pl (tests/it/networks.rs and
