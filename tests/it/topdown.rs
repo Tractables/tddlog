@@ -247,7 +247,8 @@ fn a_comparison_of_terms_with_variables_is_made_as_problog_makes_it() {
     );
     // The calls w([_]) and w([0]) both answer w([0]); each calls get(s, N)
     // with N a variable of its own clause, not of its call, so that both
-    // prove w([0]) alike and share its atom.
+    // prove w([0]) alike and share its atom, which is answered once, as
+    // ProbLog answers it.
     assert_answers(
         "0.5::f.
          member(A, [A|_]).
@@ -257,7 +258,7 @@ fn a_comparison_of_terms_with_variables_is_made_as_problog_makes_it() {
          w(L) :- one(_, L), get(s, N), f, L = [N].
          query(w([_])).
          query(w([0])).",
-        &[("w([0])", 0.5), ("w([0])", 0.5)],
+        &[("w([0])", 0.5)],
     );
 }
 

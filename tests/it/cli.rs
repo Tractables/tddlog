@@ -51,6 +51,30 @@ fn one_tab_separated_line_per_query_in_query_order() {
 }
 
 #[test]
+fn a_query_stated_twice_is_answered_once() {
+    // ProbLog 2.3 prints `a: 1` once for the first, and a(1) and a(2) once
+    // each for the second, whose second query matches a(1) again.
+    let dir = env!("CARGO_TARGET_TMPDIR");
+    for (name, program, answers) in [
+        (
+            "cli_query_twice.pl",
+            "0.3::a. query(a). query(a). evidence(a,true).\n",
+            "a:\t1.000000\n",
+        ),
+        (
+            "cli_query_pattern.pl",
+            "0.3::a(1). 0.4::a(2). query(a(_)). query(a(1)).\n",
+            "a(1):\t0.300000\na(2):\t0.400000\n",
+        ),
+    ] {
+        let path = format!("{dir}/{name}");
+        std::fs::write(&path, program).unwrap();
+        let out = tddlog(&[&path]);
+        assert_eq!(stdout(&out), answers, "{program}");
+    }
+}
+
+#[test]
 fn an_answer_under_1e_4_is_written_in_scientific_notation() {
     let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli_small_answers.pl");
     std::fs::write(

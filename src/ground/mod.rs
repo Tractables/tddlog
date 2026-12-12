@@ -452,6 +452,11 @@ fn finish_keeping(
     opts: &GroundOptions,
     keep: usize,
 ) -> (GroundProgram, Option<Simplified>) {
+    // A query stated twice, or matched by two patterns, is answered once,
+    // in the place of its first, as ProbLog answers it.
+    let mut asked = FxHashSet::default();
+    gp.queries
+        .retain(|(atom, _, positive)| asked.insert((atom.clone(), *positive)));
     gp.stats.as_ground = (gp.num_atoms(), gp.rules.len());
     let simplified = simplified(gp, opts, true);
     let kept = (simplified.gp.num_derived() >= keep).then(|| simplified.clone());
