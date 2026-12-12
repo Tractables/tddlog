@@ -352,15 +352,20 @@ fn ground_norm(
     // the literals they join, where ProbLog calls only what its queries
     // and evidence reach: `p(X) :- q(X), Y is 1/X` with `q(0)` is refused
     // there even where only `p(1)` is asked. Where such a route stops on
-    // an arithmetic error, the program is resolved top-down from its
-    // queries, as ProbLog resolves it, and the error stands only if that
-    // resolution reaches it too (or cannot finish).
+    // an error a binding can raise ([`GroundError::of_a_binding`]), the
+    // program is resolved top-down from its queries, as ProbLog resolves
+    // it, and an error of that kind stands only if that resolution reaches
+    // one too (or cannot finish).
     let mut top_down = false;
     let mut gp = match route(norm, bound, &mut top_down) {
-        Err(GroundError::Arithmetic(e)) if !top_down => {
+        Err(first) if !top_down && first.of_a_binding() => {
             match engine::topdown::ground(norm, bound) {
-                Err(reached @ GroundError::Arithmetic(_)) => return Err(reached),
-                Err(_) => return Err(GroundError::Arithmetic(e)),
+                Err(reached)
+                    if std::mem::discriminant(&reached) == std::mem::discriminant(&first) =>
+                {
+                    return Err(reached);
+                }
+                Err(_) => return Err(first),
                 Ok(gp) => gp,
             }
         }
@@ -1176,6 +1181,97 @@ mod tests {
                             assert!(e.contains("division by zero"), "{route}: {source}: {e}");
                         }
                         Err(e) => panic!("{route}: {source}: {e:?}"),
+                    }
+                }
+            }
+        }
+    }
+
+    /// The errors other than arithmetic that a binding raises, each in a
+    /// program whose queries do not reach the binding and in one whose
+    /// queries do: ProbLog 2.3.0 answers the first and stops on the
+    /// second. A findall whose result is bound to no list, `=..` of no
+    /// list, of an empty list and of a list whose first item is no atom
+    /// (call mode errors), call/1 of a number (a type error) and of a goal
+    /// no clause defines (no clauses), a probability out of range and one
+    /// that is no number; the queries ask for `p(1)` or `p(0)`, or `t`,
+    /// whose guard `W > 0` fails before `p(0)` is called unless `c(1)` is
+    /// given. Top-down and the pipeline give ProbLog's outcome; the other
+    /// routes, and the route chosen before the top-down retry (`routed`),
+    /// are printed, not asserted. Last, call/1 of a built-in, which ProbLog
+    /// and tddlog both answer, and heads whose probabilities sum past one,
+    /// which ProbLog takes (`p(0)` 0.7) and tddlog refuses.
+    #[test]
+    fn an_error_of_a_binding_no_query_reaches_does_not_stop_the_grounding() {
+        let p = |facts: &str, rule: &str| {
+            [
+                format!("{facts} 0.5::e. {rule} query(p(1))."),
+                format!("{facts} 0.5::e. {rule} query(p(0))."),
+            ]
+        };
+        let guarded = |facts: &str, rule: &str| {
+            let t = "b(0). b(1). t :- c(W), W > 0, b(X), p(X). query(t).";
+            [
+                format!("{facts} c(0). 0.5::e. {rule} {t}"),
+                format!("{facts} c(1). 0.5::e. {rule} {t}"),
+            ]
+        };
+        let findall = "p(X) :- q(X, R), findall(Y, r(Y), R), e.";
+        let univ = "p(X) :- q(X, L), T =.. L, e.";
+        let call = "p(X) :- q(X, G), call(G), e.";
+        let flexible = "P::p(X) :- q(X, P).";
+        let programs = [
+            (
+                p("q(0, foo). q(1, [a]). r(a).", findall),
+                Some("which is no list"),
+            ),
+            (
+                guarded("q(0, foo). q(1, [a]). r(a).", findall),
+                Some("which is no list"),
+            ),
+            (p("q(0, foo). q(1, [f, a]).", univ), Some("foo: no list")),
+            (p("q(0, []). q(1, [f, a]).", univ), Some("an empty list")),
+            (
+                p("q(0, [1, a]). q(1, [f, a]).", univ),
+                Some("first item is no atom"),
+            ),
+            (p("q(0, 3). q(1, r). r.", call), Some("which is no goal")),
+            (p("q(0, nosuch). q(1, r). r.", call), Some("nosuch/0")),
+            (p("q(0, 2). q(1, 0.5).", flexible), Some("out of range")),
+            (
+                guarded("q(0, 2). q(1, 0.5).", flexible),
+                Some("out of range"),
+            ),
+            (p("q(0, a). q(1, 0.5).", flexible), Some("not a number")),
+            (p("q(0, true). q(1, r). r.", call), None),
+            (
+                p(
+                    "q(0, 0.7, 0.6). q(1, 0.3, 0.2).",
+                    "P::p(X); Q::b(X) :- q(X, P, Q).",
+                ),
+                Some("sum to"),
+            ),
+        ];
+        for ([unreached, reached], why) in &programs {
+            for (source, refused) in [(unreached, false), (reached, why.is_some())] {
+                let norm = {
+                    let parsed = crate::syntax::parse_program(source).expect("parses");
+                    let (lowered, counted) = super::terms::lower(&parsed).expect("lowers");
+                    super::normalize::normalize(&lowered, counted).expect("normalizes")
+                };
+                let routed = super::route(&norm, None, &mut false).map(drop);
+                for (route, got) in std::iter::once(("routed", routed)).chain(on_each_route(source))
+                {
+                    eprintln!("{route}: {:?}: {source}", got.as_ref().err());
+                    if route == "top-down" || route == "pipeline" {
+                        match got {
+                            Ok(()) => assert!(!refused, "{route}: {source}: answered"),
+                            Err(e) => {
+                                assert!(refused, "{route}: {source}: {e}");
+                                let why = why.expect("refused");
+                                assert!(e.to_string().contains(why), "{route}: {source}: {e}");
+                            }
+                        }
                     }
                 }
             }

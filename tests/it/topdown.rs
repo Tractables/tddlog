@@ -421,3 +421,67 @@ fn a_negation_before_its_binding_reads_alike_from_the_bound_end() {
         assert_answers(&asked, &[("p(1,3)", expected)]);
     }
 }
+
+// A binding that raises an error where it is called, one no query calls,
+// does not stop the program: the grounding is redone top-down, in
+// ProbLog's order, and the error stands only where that reaches it.
+// ProbLog 2.3.0 (`-k sdd`) answers `p(1)` 0.5 in each program, and stops
+// on `p(0)` with a call mode error (a findall's result, `=..`), a type
+// error (call/1 of 3), no clauses (`nosuch/0`), an invalid value (2) or
+// an unknown function (`a/0`). It answers `t` 0 where its guard fails
+// before `p(0)` is called, and stops where it holds (`c(1)`).
+#[test]
+fn an_error_of_a_binding_no_query_calls_is_not_refused() {
+    let findall = "q(0, foo). q(1, [a]). r(a). 0.5::e.\np(X) :- q(X, R), findall(Y, r(Y), R), e.";
+    let flexible = "q(0, 2). q(1, 0.5).\nP::p(X) :- q(X, P).";
+    let programs = [
+        (findall, "which is no list (ProbLog's call mode error)"),
+        (
+            "q(0, foo). q(1, [f, a]). 0.5::e.\np(X) :- q(X, L), T =.. L, e.",
+            "no list (ProbLog's call mode error)",
+        ),
+        (
+            "q(0, []). q(1, [f, a]). 0.5::e.\np(X) :- q(X, L), T =.. L, e.",
+            "an empty list (ProbLog's call mode error)",
+        ),
+        (
+            "q(0, [1, a]). q(1, [f, a]). 0.5::e.\np(X) :- q(X, L), T =.. L, e.",
+            "its first item is no atom (ProbLog's call mode error)",
+        ),
+        (
+            "q(0, 3). q(1, r). r. 0.5::e.\np(X) :- q(X, G), call(G), e.",
+            "which is no goal (ProbLog's type error)",
+        ),
+        (
+            "q(0, nosuch). q(1, r). r. 0.5::e.\np(X) :- q(X, G), call(G), e.",
+            "no clauses for nosuch/0",
+        ),
+        (flexible, "probability 2 out of range"),
+        (
+            "q(0, a). q(1, 0.5).\nP::p(X) :- q(X, P).",
+            "a probability that is not a number",
+        ),
+    ];
+    for (program, why) in programs {
+        assert_answers(&format!("{program}\nquery(p(1))."), &[("p(1)", 0.5)]);
+        let e = refusal(&format!("{program}\nquery(p(0))."));
+        assert!(e.contains(why), "{program}: {e}");
+    }
+    let t = "b(0). b(1).\nt :- c(W), W > 0, b(X), p(X).\nquery(t).";
+    for (program, why) in [(findall, "which is no list"), (flexible, "out of range")] {
+        assert_answers(&format!("{program}\nc(0).\n{t}"), &[("t", 0.0)]);
+        let e = refusal(&format!("{program}\nc(1).\n{t}"));
+        assert!(e.contains(why), "{program}: {e}");
+    }
+    assert_answers(
+        &format!("{findall}\nevidence(p(1)).\nquery(e)."),
+        &[("e", 1.0)],
+    );
+    // ProbLog takes flexible heads whose probabilities sum past one
+    // (`p(0)` 0.7), where tddlog refuses; a query of the other binding is
+    // answered as ProbLog does.
+    assert_answers(
+        "q(0, 0.7, 0.6). q(1, 0.3, 0.2).\nP::p(X); Q::b(X) :- q(X, P, Q).\nquery(p(1)).",
+        &[("p(1)", 0.3)],
+    );
+}

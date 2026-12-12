@@ -77,6 +77,27 @@ impl fmt::Display for GroundError {
 
 impl std::error::Error for GroundError {}
 
+impl GroundError {
+    /// Whether the error can be raised by a binding of a rule's variables,
+    /// one that ProbLog stops on only where its queries call it: an
+    /// arithmetic error; ProbLog's call mode error of `=..` on what is no
+    /// list of an atom and arguments, and of a findall whose result is
+    /// bound to no list; its type error of call/N of a number; no clauses
+    /// for a goal called through call/N; a probability bound to what is no
+    /// number in [0, 1], or whose heads sum past one. (These are kept in
+    /// the variants that also carry what is refused whatever the binding,
+    /// which a top-down resolution raises too.)
+    pub(super) fn of_a_binding(&self) -> bool {
+        matches!(
+            self,
+            GroundError::Arithmetic(_)
+                | GroundError::Unsupported(_)
+                | GroundError::Refused(_)
+                | GroundError::NoClauses(_)
+        )
+    }
+}
+
 /// The depth of the deepest term the grounder builds.
 pub(crate) const MAX_DEPTH: u32 = 10_000;
 
