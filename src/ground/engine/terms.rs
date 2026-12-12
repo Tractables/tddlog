@@ -5,7 +5,7 @@ use std::fmt;
 
 use rustc_hash::FxHashMap;
 
-use super::{GroundError, Grounder};
+use super::GroundError;
 use crate::ground::interned::Interned;
 use crate::syntax::{CONS, CmpOp, Compound, F64, NIL, Name, Term, int_float_cmp};
 
@@ -23,19 +23,31 @@ pub(super) enum Val {
     Float(u64),
 }
 
-/// The ground compound terms the grounder builds, each once, a value
-/// ([`Val::Fn`]) whose structure is its name and its arguments' values.
+/// The values a grounding builds, bottom-up or top-down: the symbols, and
+/// the ground compound terms, each once, a value ([`Val::Fn`]) whose
+/// structure is its name and its arguments' values. A value is the term:
+/// two terms are equal where their values are.
 #[derive(Default)]
 pub(super) struct Terms {
+    pub(super) syms: Interner,
     /// Each term's name and arguments, `[Sym(name), args..]`, and its
     /// depth.
     pub(super) keys: Interned<Val>,
     depths: Vec<u32>,
     /// The terms built from their keys, for printing and the standard
-    /// order ([`Grounder::term_of`]): those of the atoms printed and the
+    /// order ([`Terms::term_of`]): those of the atoms printed and the
     /// values compared, not every term, which a grammar's demands make by
     /// the tens of millions.
     built: FxHashMap<u32, Term>,
+    /// The symbols `[]` and `'[|]'` once a list is read
+    /// ([`Terms::list_syms`]).
+    lists: Option<(u32, u32)>,
+    /// What gave the grounding up: the allocator refused a block the terms,
+    /// the atoms or the rules grew by ([`Terms::room`]), or an error
+    /// ([`Terms::fail`]). The terms keep it because both groundings that
+    /// own them, and the built-ins that build terms, give up here.
+    pub(super) refused: bool,
+    pub(super) error: Option<GroundError>,
 }
 
 /// A number of the arithmetic.
@@ -362,7 +374,24 @@ impl Interner {
         i
     }
 }
-impl Grounder<'_> {
+impl Terms {
+    /// Whether `reserve` made room for one more of the vectors and tables
+    /// the grounding grows by, the terms, the atoms and the rules, which
+    /// double as they grow; where the allocator refuses a block, the
+    /// grounding is given up ([`GroundError::OutOfMemory`]) rather than
+    /// aborted, as a diagram operation is refused. A taint analysis of
+    /// PSouffle's grew its atoms to 2 GiB and aborted there
+    /// (taint_video_game, under 12 GB).
+    pub(super) fn room(&mut self, reserve: impl FnOnce(&mut Self) -> bool) -> bool {
+        self.refused = self.refused || !reserve(self);
+        !self.refused
+    }
+
+    /// Gives the grounding up with `e`, unless it is given up already.
+    pub(super) fn fail(&mut self, e: GroundError) {
+        self.error.get_or_insert(e);
+    }
+
     /// The value of the ground term `t`, its compound terms interned from
     /// the inside out, a list's spine in a loop.
     pub(super) fn val(&mut self, t: &Term) -> Val {
@@ -403,10 +432,10 @@ impl Grounder<'_> {
         };
         let mut work: Vec<(u32, bool)> = vec![(id, false)];
         while let Some((id, ready)) = work.pop() {
-            if self.terms.built.contains_key(&id) {
+            if self.built.contains_key(&id) {
                 continue;
             }
-            let key = self.terms.keys.list(id as usize);
+            let key = self.keys.list(id as usize);
             if !ready {
                 work.push((id, true));
                 work.extend(key[1..].iter().rev().filter_map(|a| match a {
@@ -421,14 +450,14 @@ impl Grounder<'_> {
             let args = key[1..]
                 .iter()
                 .map(|&a| match a {
-                    Val::Fn(a) => self.terms.built[&a].clone(),
+                    Val::Fn(a) => self.built[&a].clone(),
                     a => self.leaf_term(a),
                 })
                 .collect();
             let t = Compound::term(self.syms.names[name as usize].clone(), args);
-            self.terms.built.insert(id, t);
+            self.built.insert(id, t);
         }
-        self.terms.built[&id].clone()
+        self.built[&id].clone()
     }
 
     /// The term of a value that is no compound term.
@@ -446,7 +475,7 @@ impl Grounder<'_> {
     /// arguments, and one deeper than [`MAX_DEPTH`] gives the grounding
     /// up: a recursion that builds ever deeper terms does not end. Where
     /// the allocator refuses the terms room, the grounding is given up
-    /// ([`Grounder::room`]) and the value returned is read no more: the
+    /// ([`Terms::room`]) and the value returned is read no more: the
     /// terms of a grammar's demands grow by blocks of gigabytes.
     pub(super) fn intern_fn(&mut self, name: u32, args: &[Val], built: bool) -> Val {
         const ON_STACK: usize = 8;
@@ -462,12 +491,10 @@ impl Grounder<'_> {
                 .collect();
             &heap
         };
-        if !self.room(|g| {
-            g.terms.keys.try_reserve(1, key.len()) && g.terms.depths.try_reserve(1).is_ok()
-        }) {
+        if !self.room(|t| t.keys.try_reserve(1, key.len()) && t.depths.try_reserve(1).is_ok()) {
             return Val::Sym(name);
         }
-        let (id, new) = self.terms.keys.id(key);
+        let (id, new) = self.keys.id(key);
         if !new {
             return Val::Fn(id);
         }
@@ -475,7 +502,7 @@ impl Grounder<'_> {
             1 + args
                 .iter()
                 .map(|a| match a {
-                    Val::Fn(i) => self.terms.depths[*i as usize],
+                    Val::Fn(i) => self.depths[*i as usize],
                     _ => 0,
                 })
                 .max()
@@ -490,7 +517,7 @@ impl Grounder<'_> {
                 args.len()
             )));
         }
-        self.terms.depths.push(depth);
+        self.depths.push(depth);
         Val::Fn(id)
     }
 
@@ -511,7 +538,7 @@ impl Grounder<'_> {
         let (mut items, mut tails) = (Vec::new(), vec![v]);
         let mut v = v;
         while let Val::Fn(id) = v {
-            let key = self.terms.keys.list(id as usize);
+            let key = self.keys.list(id as usize);
             if key.len() != 3 || key[0] != Val::Sym(cons) {
                 break;
             }
@@ -564,7 +591,7 @@ impl Grounder<'_> {
         while let Some(step) = work.pop() {
             match step {
                 Step::Visit(Val::Fn(id)) => {
-                    let key = self.terms.keys.list(id as usize);
+                    let key = self.keys.list(id as usize);
                     let Val::Sym(name) = key[0] else {
                         unreachable!("a term's key starts with its name")
                     };
@@ -591,12 +618,12 @@ impl Grounder<'_> {
 
 /// Whether `x op y` holds of two values. Two terms are equal where their
 /// values are, every ground term being interned once.
-pub(super) fn compare(g: &mut Grounder, op: CmpOp, x: Val, y: Val) -> bool {
+pub(super) fn compare(terms: &mut Terms, op: CmpOp, x: Val, y: Val) -> bool {
     match op {
         CmpOp::Eq | CmpOp::Identical => x == y,
         CmpOp::Ne | CmpOp::NotIdentical => x != y,
         _ => {
-            let (a, b) = (g.term_of(x), g.term_of(y));
+            let (a, b) = (terms.term_of(x), terms.term_of(y));
             op.holds(&a, &b)
         }
     }

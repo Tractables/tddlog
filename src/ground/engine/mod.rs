@@ -7,6 +7,14 @@
 //!
 //! A program that no demand makes safe is resolved top-down instead
 //! ([`topdown`]), and its ground rules grounded here.
+//!
+//! The values both groundings build, symbols and interned ground terms,
+//! are [`Terms`], and the built-ins' solutions over them are
+//! [`builtins`]; neither knows the grounder. The grounder ([`Grounder`],
+//! here with the stratum driver) owns its [`Relation`]s, atoms and ground
+//! rules; [`compile`] makes its rules, [`walk`] walks a rule's body,
+//! [`levels`](mod@levels) grounds a stratum level by level, and
+//! [`output`] assembles the ground program.
 
 use std::fmt;
 use std::rc::Rc;
@@ -34,7 +42,7 @@ use levels::{ByLevel, Key, Levels, evaluate_by_levels, level_of, levels};
 pub(super) use lists::not_a_list;
 use output::{assemble_program, resolve_queries_and_evidence};
 use relation::Relation;
-use terms::{Interner, MAX_DEPTH, Terms, Val};
+use terms::{MAX_DEPTH, Terms, Val};
 use walk::{FromDelta, Walk, eval_rule};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -141,7 +149,9 @@ struct Pred<'a> {
 }
 
 struct Grounder<'a> {
-    syms: Interner,
+    /// The values built, and what gave the grounding up but for the
+    /// bound ([`Terms::room`], [`Terms::fail`]).
+    terms: Terms,
     preds: Vec<Pred<'a>>,
     /// The predicates by name and arity, the names borrowed from the
     /// program grounded, and whether each is a switch, in one lookup that
@@ -176,10 +186,6 @@ struct Grounder<'a> {
     /// the size past which the grounding is given up.
     size: usize,
     bound: usize,
-    /// Whether the allocator refused a block the atoms or the rules grew
-    /// by ([`Grounder::room`]), which gives the grounding up as the bound
-    /// does.
-    refused: bool,
     /// The control atoms derived, which the bound limits too: they are
     /// never emitted, and a demand that no rule's size follows can grow
     /// without end. Grounded from the bound end, `o(T1) :- step(T),
@@ -206,12 +212,6 @@ struct Grounder<'a> {
     read_rounds: Vec<usize>,
     /// The stratum being grounded level by level.
     by_level: Option<ByLevel>,
-    /// The ground compound terms, and the symbols `[]` and `'[|]'` once
-    /// a list is read ([`Grounder::list_syms`]).
-    terms: Terms,
-    lists: Option<(u32, u32)>,
-    /// What gave the grounding up, but for the bound and the allocator.
-    error: Option<GroundError>,
     /// The derivations of the atoms of counted predicates, by head; the
     /// number of the rule's walk ([`eval_rule`]); what each body literal
     /// of a counted rule contributes, by its place in the walk; the
@@ -256,7 +256,7 @@ impl<'a> Grounder<'a> {
     /// past `bound` ([`ground_normalized`]).
     fn new(clauses: &'a [Clause], preds: usize, bound: Option<usize>) -> Self {
         Grounder {
-            syms: Interner::default(),
+            terms: Terms::default(),
             preds: Vec::with_capacity(preds),
             pred_ids: FxHashMap::with_capacity_and_hasher(preds, Default::default()),
             rules: Vec::with_capacity(clauses.len()),
@@ -272,7 +272,6 @@ impl<'a> Grounder<'a> {
             keys: FxHashMap::default(),
             size: 0,
             bound: bound.unwrap_or(usize::MAX),
-            refused: false,
             demands: 0,
             walked: 0,
             fixed: Vec::new(),
@@ -282,9 +281,6 @@ impl<'a> Grounder<'a> {
             read: Vec::new(),
             read_rounds: Vec::new(),
             by_level: None,
-            terms: Terms::default(),
-            lists: None,
-            error: None,
             derivations: FxHashMap::default(),
             stamp: 0,
             parts: Vec::new(),
@@ -306,7 +302,10 @@ impl<'a> Grounder<'a> {
     /// Whether the rules kept so far, or the control atoms, are past the
     /// bound, or the allocator refused the grounding more memory.
     fn over(&self) -> bool {
-        self.refused || self.size > self.bound || self.demands > self.bound || self.error.is_some()
+        self.terms.refused
+            || self.size > self.bound
+            || self.demands > self.bound
+            || self.terms.error.is_some()
     }
 
     /// An error where the grounding is given up ([`Grounder::over`]).
@@ -314,27 +313,18 @@ impl<'a> Grounder<'a> {
         if !self.over() {
             return Ok(());
         }
-        Err(match self.error.take() {
+        Err(match self.terms.error.take() {
             Some(e) => e,
-            None if self.refused => GroundError::OutOfMemory,
+            None if self.terms.refused => GroundError::OutOfMemory,
             None => GroundError::OverBound,
         })
     }
 
-    /// Gives the grounding up with `e`, unless it is given up already.
-    fn fail(&mut self, e: GroundError) {
-        self.error.get_or_insert(e);
-    }
-
-    /// Whether `reserve` made room for one more of the vectors and tables
-    /// the grounding grows by, the atoms and the rules, which double as
-    /// they grow; where the allocator refuses a block, the grounding is
-    /// given up ([`GroundError::OutOfMemory`]) rather than aborted, as a
-    /// diagram operation is refused. A taint analysis of PSouffle's grew
-    /// its atoms to 2 GiB and aborted there (taint_video_game, under 12 GB).
+    /// Whether `reserve` made room for one more of the atoms or the rules
+    /// ([`Terms::room`]).
     fn room(&mut self, reserve: impl FnOnce(&mut Self) -> bool) -> bool {
-        self.refused = self.refused || !reserve(self);
-        !self.refused
+        self.terms.refused = self.terms.refused || !reserve(self);
+        !self.terms.refused
     }
 
     /// A known predicate, and whether it is a switch.
@@ -501,7 +491,9 @@ impl<'a> Grounder<'a> {
         let args = args.to_vec();
         Atom::new(
             self.preds[p as usize].name.clone(),
-            args.into_iter().map(|v| self.term_of(v)).collect::<Args>(),
+            args.into_iter()
+                .map(|v| self.terms.term_of(v))
+                .collect::<Args>(),
         )
     }
 }
@@ -631,7 +623,7 @@ pub(crate) fn ground_normalized(
 
 /// The ground program of `norm` with each recursive stratum grounded level
 /// by level ([`evaluate_by_levels`]), where every one has rising levels
-/// ([`levels`]) and there is one; `None` otherwise.
+/// ([`levels`](fn@levels)) and there is one; `None` otherwise.
 pub(crate) fn ground_by_levels(
     norm: &NormProgram,
     bound: Option<usize>,
@@ -805,7 +797,7 @@ fn load(g: &mut Grounder, p: PredId, f: &Facts, demanded: bool) {
     let mut vals = Vec::with_capacity(f.arity);
     for (args, weights) in f.tuples() {
         vals.clear();
-        vals.extend(args.iter().map(|a| g.val(a)));
+        vals.extend(args.iter().map(|a| g.terms.val(a)));
         let (id, new) = g.atom_id(p, &vals);
         if g.over() {
             return;

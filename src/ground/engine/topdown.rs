@@ -76,8 +76,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::builtins::solutions;
 use super::lists::{self, Step};
-use super::terms::{Val, compare};
-use super::{GroundError, Grounder, Prob, Weights, ground_normalized};
+use super::terms::{Terms, Val, compare};
+use super::{GroundError, Prob, Weights, ground_normalized};
 use crate::ground::GroundProgram;
 use crate::ground::normalize::{Driver, NormProgram};
 use crate::syntax::{Args, Atom, Builtin, Clause, CmpOp, Compound, Gather, Literal, Name, Term};
@@ -343,8 +343,8 @@ pub(crate) fn ground(
 }
 
 struct TopDown<'a> {
-    /// The terms' values and the built-ins.
-    g: Grounder<'a>,
+    /// The terms' values, which the built-ins read and build.
+    terms: Terms,
     norm: &'a NormProgram,
     preds: Vec<Pred>,
     pred_ix: FxHashMap<(Name, usize), u32>,
@@ -400,7 +400,7 @@ struct TopDown<'a> {
 impl<'a> TopDown<'a> {
     fn new(norm: &'a NormProgram, bound: Option<usize>) -> Result<Self, GroundError> {
         let mut td = TopDown {
-            g: Grounder::new(&[], 64, None),
+            terms: Terms::default(),
             norm,
             preds: Vec::new(),
             pred_ix: FxHashMap::default(),
@@ -539,10 +539,10 @@ impl<'a> TopDown<'a> {
                 }
             }),
             Term::Compound(c) if !t.is_ground() => {
-                let name = self.g.syms.intern(&c.name);
+                let name = self.terms.syms.intern(&c.name);
                 Tpl::F(name, c.args.iter().map(|a| self.tpl(a, vars)).collect())
             }
-            t => Tpl::G(self.g.val(t)),
+            t => Tpl::G(self.terms.val(t)),
         }
     }
 
@@ -559,10 +559,10 @@ impl<'a> TopDown<'a> {
                 }
             },
             Term::Compound(c) if !t.is_ground() => {
-                let name = self.g.syms.intern(&c.name);
+                let name = self.terms.syms.intern(&c.name);
                 T::F(name, c.args.iter().map(|a| self.term(a, vars)).collect())
             }
-            t => T::G(self.g.val(t)),
+            t => T::G(self.terms.val(t)),
         }
     }
 
@@ -597,7 +597,7 @@ impl<'a> TopDown<'a> {
     fn listlike(&mut self, t: &T) -> bool {
         match self.list_end(t) {
             T::X(_) => true,
-            T::G(v) => self.g.items(v).is_some(),
+            T::G(v) => self.terms.items(v).is_some(),
             T::F(..) => false,
         }
     }
@@ -605,7 +605,7 @@ impl<'a> TopDown<'a> {
     /// `t` past the list cells with variables it starts with: a variable,
     /// a ground term, or a compound term that is no list cell.
     fn list_end(&mut self, t: &T) -> T {
-        let (_, cons) = self.g.list_syms();
+        let (_, cons) = self.terms.list_syms();
         let mut t = self.deref(t);
         loop {
             match t {
@@ -643,7 +643,7 @@ impl<'a> TopDown<'a> {
             }
             (T::G(x), T::G(y)) => x == y,
             (T::G(Val::Fn(id)), T::F(name, args)) | (T::F(name, args), T::G(Val::Fn(id))) => {
-                let key = self.g.terms.keys.list(*id as usize);
+                let key = self.terms.keys.list(*id as usize);
                 if key.len() != args.len() + 1 || key[0] != Val::Sym(*name) {
                     return false;
                 }
@@ -690,11 +690,11 @@ impl<'a> TopDown<'a> {
                         _ => unreachable!("ground"),
                     })
                     .collect();
-                let v = self.g.intern_fn(name, &vals, true);
-                if let Some(e) = self.g.error.take() {
+                let v = self.terms.intern_fn(name, &vals, true);
+                if let Some(e) = self.terms.error.take() {
                     return Err(e);
                 }
-                if self.g.refused {
+                if self.terms.refused {
                     return Err(GroundError::OutOfMemory);
                 }
                 Ok(T::G(v))
@@ -726,7 +726,7 @@ impl<'a> TopDown<'a> {
                     seen.push(v);
                     seen.len() - 1
                 });
-                T::G(Val::Sym(self.g.syms.intern(&format!("_{k}").into())))
+                T::G(Val::Sym(self.terms.syms.intern(&format!("_{k}").into())))
             }
             T::F(name, args) => {
                 let args: Vec<T> = args.iter().map(|a| self.vars_named(a, seen)).collect();
@@ -815,11 +815,11 @@ impl<'a> TopDown<'a> {
     /// The term `t` as the program writes it, a variable named by its number.
     fn show_term(&mut self, t: &T) -> Term {
         match self.deref(t) {
-            T::G(v) => self.g.term_of(v),
+            T::G(v) => self.terms.term_of(v),
             T::X(x) => Term::Var(format!("_{x}")),
             T::F(name, args) => {
                 let args = args.iter().map(|a| self.show_term(a)).collect();
-                Compound::term(self.g.syms.names[name as usize].clone(), args)
+                Compound::term(self.terms.syms.names[name as usize].clone(), args)
             }
         }
     }
@@ -987,7 +987,7 @@ impl<'a> TopDown<'a> {
                 let u = *first.entry(a).or_insert(t as u32);
                 if u != t as u32 && (marked[t] || marked[u as usize]) {
                     let (p, vals) = self.atoms[a as usize].clone();
-                    let args: Args = vals.iter().map(|&v| self.g.term_of(v)).collect();
+                    let args: Args = vals.iter().map(|&v| self.terms.term_of(v)).collect();
                     let atom = Atom::new(self.preds[p as usize].name.clone(), args);
                     return Err(GroundError::Unsupported(format!(
                         "{why}, which a call that binds them makes otherwise: {atom} is \
@@ -1322,7 +1322,7 @@ impl<'a> TopDown<'a> {
                 let T::G(x) = self.full(&e)? else {
                     return Err(self.unbound(rule, i));
                 };
-                let x = match self.g.num(x) {
+                let x = match self.terms.num(x) {
                     Ok(n) => n.rounded().val(),
                     Err(why) => return why.error().map_or(Ok(Go::Retry), Err),
                 };
@@ -1521,10 +1521,10 @@ impl<'a> TopDown<'a> {
             }
         }
         let l: Rc<[_]> = lists::collect(self, &answers, c.gather, &c.text)?.into();
-        if let Some(e) = self.g.error.take() {
+        if let Some(e) = self.terms.error.take() {
             return Err(e);
         }
-        if self.g.refused {
+        if self.terms.refused {
             return Err(GroundError::OutOfMemory);
         }
         self.grow(l.len())?;
@@ -1571,7 +1571,7 @@ impl<'a> TopDown<'a> {
         let arity = args.len();
         if !self.facts.contains_key(&p) {
             let facts = &self.norm.facts[f].1;
-            let vals: Vec<Val> = facts.args.iter().map(|t| self.g.val(t)).collect();
+            let vals: Vec<Val> = facts.args.iter().map(|t| self.terms.val(t)).collect();
             self.facts.insert(p, vals.into());
         }
         let vals = self.facts[&p].clone();
@@ -1634,14 +1634,14 @@ impl<'a> TopDown<'a> {
         };
         let side = |me: &Self, v: Val| {
             if op.arithmetic() && matches!(v, Val::Fn(_)) {
-                me.g.num(v).map(|n| n.val())
+                me.terms.num(v).map(|n| n.val())
             } else {
                 Ok(v)
             }
         };
         let (x, y) = (side(self, *x), side(self, *y));
         match (x, y) {
-            (Ok(x), Ok(y)) => Ok(compare(&mut self.g, op, x, y)),
+            (Ok(x), Ok(y)) => Ok(compare(&mut self.terms, op, x, y)),
             (Err(why), _) | (_, Err(why)) => why.error().map_or(Ok(false), Err),
         }
     }
@@ -1697,11 +1697,11 @@ impl<'a> TopDown<'a> {
             } else {
                 b
             };
-            let mut sols: Vec<Vec<T>> = solutions(&mut self.g, probe, &vals)
+            let mut sols: Vec<Vec<T>> = solutions(&mut self.terms, probe, &vals)
                 .into_iter()
                 .map(|s| s.into_iter().map(T::G).collect())
                 .collect();
-            if let Some(e) = self.g.error.take() {
+            if let Some(e) = self.terms.error.take() {
                 return Err(e);
             }
             if probe != b {
@@ -1731,7 +1731,7 @@ impl<'a> TopDown<'a> {
                     _ => unreachable!("the library writes constants"),
                 })
                 .collect();
-            if super::callable(&mut self.g, name, k, &test)? {
+            if super::callable(&mut self.terms, name, k, &test)? {
                 vec![args.to_vec()]
             } else {
                 Vec::new()
@@ -1779,7 +1779,7 @@ impl<'a> TopDown<'a> {
     /// finds them, which cuts the last piece off first, from the shortest
     /// list before it. The caller unifies the pieces with the terms.
     fn cuts(&mut self, args: &[T], rule: &Rule, i: usize) -> Result<Vec<Vec<T>>, GroundError> {
-        let (nil, cons) = self.g.list_syms();
+        let (nil, cons) = self.terms.list_syms();
         let T::G(joined) = self.deref(&args[1]) else {
             return Err(self.unbound(rule, i));
         };
@@ -1791,7 +1791,7 @@ impl<'a> TopDown<'a> {
                     k += 1;
                     t = self.deref(&ht[1]);
                 }
-                T::G(v) => match self.g.items(v) {
+                T::G(v) => match self.terms.items(v) {
                     Some(xs) => {
                         k += xs.len();
                         break;
@@ -1802,7 +1802,7 @@ impl<'a> TopDown<'a> {
                 T::F(..) => return Ok(Vec::new()),
             }
         }
-        let (items, tails) = self.g.spine(joined, cons);
+        let (items, tails) = self.terms.spine(joined, cons);
         if k == 0 {
             let none = T::G(Val::Sym(nil));
             return Ok(if joined == Val::Sym(nil) {
@@ -1830,11 +1830,11 @@ impl<'a> TopDown<'a> {
             let mut pieces = Vec::with_capacity(k);
             let mut from = 0;
             for &to in &cut {
-                pieces.push(self.g.make_list(&items[from..to], Val::Sym(nil)));
+                pieces.push(self.terms.make_list(&items[from..to], Val::Sym(nil)));
                 from = to;
             }
             pieces.push(tails[from]);
-            let lists = self.g.make_list(&pieces, Val::Sym(nil));
+            let lists = self.terms.make_list(&pieces, Val::Sym(nil));
             sols.push(vec![T::G(lists), T::G(joined)]);
         }
         Ok(sols)
@@ -1844,7 +1844,7 @@ impl<'a> TopDown<'a> {
     /// where its tail is `[]`; where its tail is a variable, the list of
     /// that many more fresh variables to the length asked.
     fn length(&mut self, args: &[T], rule: &Rule, i: usize) -> Result<Vec<Vec<T>>, GroundError> {
-        let (nil, cons) = self.g.list_syms();
+        let (nil, cons) = self.terms.list_syms();
         let mut items: Vec<T> = Vec::new();
         let mut tail = args[0].clone();
         loop {
@@ -1854,7 +1854,7 @@ impl<'a> TopDown<'a> {
                     tail = ht[1].clone();
                 }
                 T::G(v) => {
-                    let (spine, tails) = self.g.spine(v, cons);
+                    let (spine, tails) = self.terms.spine(v, cons);
                     if tails.last() != Some(&Val::Sym(nil)) {
                         return Ok(Vec::new());
                     }
@@ -1892,7 +1892,7 @@ impl<'a> TopDown<'a> {
     /// `T` is the term of `L`, a list of fixed length whose first item is
     /// an atom where it has more than one; that list may hold variables.
     fn univ(&mut self, args: &[T]) -> Result<Vec<Vec<T>>, GroundError> {
-        let (nil, cons) = self.g.list_syms();
+        let (nil, cons) = self.terms.list_syms();
         let list = |items: Vec<T>| {
             items
                 .into_iter()
@@ -1924,7 +1924,7 @@ impl<'a> TopDown<'a> {
                     tail = ht[1].clone();
                 }
                 T::G(v) => {
-                    let (spine, tails) = self.g.spine(v, cons);
+                    let (spine, tails) = self.terms.spine(v, cons);
                     if tails.last() != Some(&Val::Sym(nil)) {
                         return Err(error(self, "no list"));
                     }
@@ -2112,7 +2112,7 @@ impl<'a> TopDown<'a> {
 
     fn display_atom(&mut self, a: u32) -> Atom {
         let (p, vals) = self.atoms[a as usize].clone();
-        let args: Args = vals.iter().map(|&v| self.g.term_of(v)).collect();
+        let args: Args = vals.iter().map(|&v| self.terms.term_of(v)).collect();
         Atom::new(self.preds[p as usize].name.clone(), args)
     }
 
@@ -2204,8 +2204,8 @@ impl lists::Source for TopDown<'_> {
     }
 
     fn list(&mut self, items: &[Val]) -> Val {
-        let (nil, _) = self.g.list_syms();
-        self.g.make_list(items, Val::Sym(nil))
+        let (nil, _) = self.terms.list_syms();
+        self.terms.make_list(items, Val::Sym(nil))
     }
 
     fn show(&mut self, a: u32) -> String {

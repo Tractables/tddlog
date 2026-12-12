@@ -199,7 +199,7 @@ pub(super) fn keyed(g: &mut Grounder, p: PredId, expr: &IExpr) -> usize {
             for (a, v) in args.iter_mut().zip(rel.tuple(t)) {
                 *a = Some(*v);
             }
-            let n = eval_num(g, expr, &args).ok()?;
+            let n = eval_num(&g.terms, expr, &args).ok()?;
             Some((n.rounded().val(), t))
         })
         .collect();

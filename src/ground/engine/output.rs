@@ -24,7 +24,7 @@ fn flexible_weights(
     let (_, args) = g.args_of(id);
     let mut masses = Vec::with_capacity(heads);
     for &v in &args[args.len() - heads..] {
-        let p = g.num(v).ok().map(Num::float).ok_or_else(|| {
+        let p = g.terms.num(v).ok().map(Num::float).ok_or_else(|| {
             GroundError::Unsupported(format!(
                 "a probability that is not a number, in an instance of {clause}"
             ))
@@ -86,7 +86,7 @@ pub(super) fn resolve_queries_and_evidence(
             }
         }
     }
-    if g.refused {
+    if g.terms.refused {
         return Err(GroundError::OutOfMemory);
     }
     // The driver atoms themselves are not part of the output program.
@@ -242,7 +242,7 @@ fn resolve_atom_pattern(g: &mut Grounder, a: &Atom) -> Vec<(Atom, Option<AtomId>
         };
     };
     if a.is_ground() {
-        let args: Vec<Val> = a.args.iter().map(|t| g.val(t)).collect();
+        let args: Vec<Val> = a.args.iter().map(|t| g.terms.val(t)).collect();
         let id = match switch {
             true => Some(g.atom_id(p, &args).0),
             false => g.lookup_atom(p, &args),
@@ -273,7 +273,7 @@ fn resolve_atom_pattern(g: &mut Grounder, a: &Atom) -> Vec<(Atom, Option<AtomId>
 fn matches<'t>(g: &Grounder, pat: &'t Term, v: Val, binding: &mut FxHashMap<&'t str, Val>) -> bool {
     match pat {
         Term::Var(x) => *binding.entry(x).or_insert(v) == v,
-        Term::Const(s) => g.syms.ids.get(s).is_some_and(|&i| v == Val::Sym(i)),
+        Term::Const(s) => g.terms.syms.ids.get(s).is_some_and(|&i| v == Val::Sym(i)),
         Term::Int(i) => v == Val::Int(*i),
         Term::Float(x) => v == Val::Float(x.0.to_bits()),
         Term::Compound(c) => {
@@ -282,7 +282,8 @@ fn matches<'t>(g: &Grounder, pat: &'t Term, v: Val, binding: &mut FxHashMap<&'t 
             };
             let key = g.terms.keys.list(id as usize);
             key.len() == 1 + c.args.len()
-                && g.syms
+                && g.terms
+                    .syms
                     .ids
                     .get(&c.name)
                     .is_some_and(|&n| key[0] == Val::Sym(n))

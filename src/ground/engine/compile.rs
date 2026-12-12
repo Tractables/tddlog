@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::terms::{ArithFn, NoValue, Num, Val};
+use super::terms::{ArithFn, NoValue, Num, Terms, Val};
 use super::{GroundError, Grounder, PredId};
 use crate::ground::schedule::{Order, schedule_keyed};
 use crate::syntax::{Builtin, Clause, CmpOp, Gather, Literal, Term};
@@ -188,7 +188,7 @@ pub(super) fn compile_rule<'a>(
                 let n = vars.len() as u32;
                 Arg::Var(*vars.entry(v.clone()).or_insert(n))
             }
-            other => Arg::Val(g.val(other)),
+            other => Arg::Val(g.terms.val(other)),
         }
     };
     let head_atom = &clause.heads[0].atom;
@@ -239,7 +239,7 @@ pub(super) fn compile_rule<'a>(
                 let (v, t) = if x.is_var() { (x, y) } else { (y, x) };
                 let (name, args) = t.as_compound().expect("a compound side");
                 let target = var_of(v, &mut vars, g);
-                let name = g.syms.intern(name);
+                let name = g.terms.syms.intern(name);
                 let args = args.iter().map(|a| var_of(a, &mut vars, g)).collect();
                 body.push(ILit::Build(target, name, args));
             }
@@ -344,13 +344,13 @@ fn bound_val(a: &Arg, subst: &[Option<Val>]) -> Result<Val, NoValue> {
 }
 
 /// The number `e` evaluates to under `subst`, or why it has none.
-pub(super) fn eval_num(g: &Grounder, e: &IExpr, subst: &[Option<Val>]) -> Result<Num, NoValue> {
+pub(super) fn eval_num(terms: &Terms, e: &IExpr, subst: &[Option<Val>]) -> Result<Num, NoValue> {
     match e {
-        IExpr::Arg(a) => g.num(bound_val(a, subst)?),
+        IExpr::Arg(a) => terms.num(bound_val(a, subst)?),
         IExpr::Op(f, args) => {
             let mut xs = [Num::I(0); 2];
             for (x, a) in xs.iter_mut().zip(args) {
-                *x = eval_num(g, a, subst)?;
+                *x = eval_num(terms, a, subst)?;
             }
             f.value(&xs[..args.len()])
         }
@@ -360,7 +360,7 @@ pub(super) fn eval_num(g: &Grounder, e: &IExpr, subst: &[Option<Val>]) -> Result
 /// A side of a comparison: a term, or the number it evaluates to where the
 /// comparison is arithmetic and it is a compound term or an expression.
 pub(super) fn side(
-    g: &Grounder,
+    terms: &Terms,
     e: &IExpr,
     subst: &[Option<Val>],
     arithmetic: bool,
@@ -369,12 +369,12 @@ pub(super) fn side(
         IExpr::Arg(a) => {
             let v = bound_val(a, subst)?;
             if arithmetic && matches!(v, Val::Fn(_)) {
-                g.num(v).map(Num::val)
+                terms.num(v).map(Num::val)
             } else {
                 Ok(v)
             }
         }
-        IExpr::Op(..) => eval_num(g, e, subst).map(Num::val),
+        IExpr::Op(..) => eval_num(terms, e, subst).map(Num::val),
     }
 }
 

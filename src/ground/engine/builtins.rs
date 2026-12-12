@@ -2,29 +2,29 @@
 
 use rustc_hash::FxHashMap;
 
-use super::terms::{ArithFn, NoValue, Num, Val, num_order};
-use super::{GroundError, Grounder};
+use super::GroundError;
+use super::terms::{ArithFn, NoValue, Num, Terms, Val, num_order};
 use crate::syntax::{Builtin, Name, term_cmp};
 
 /// The flattenings of `v`, as `flatten/2`'s clauses give them: `[]` is no
 /// item, a list cell the flattenings of its head followed by those of its
 /// tail, and anything else, a cell of a list that is not proper among
 /// them, itself.
-fn flattened(g: &mut Grounder, v: Val, nil: Val, cons: u32) -> Vec<Vec<Val>> {
+fn flattened(terms: &mut Terms, v: Val, nil: Val, cons: u32) -> Vec<Vec<Val>> {
     if v == nil {
         return vec![Vec::new()];
     }
-    let (items, tails) = g.spine(v, cons);
+    let (items, tails) = terms.spine(v, cons);
     let mut out = Vec::new();
     if let (Some(&head), Some(&tail)) = (items.first(), tails.get(1)) {
-        let tails = flattened(g, tail, nil, cons);
-        for h in flattened(g, head, nil, cons) {
+        let tails = flattened(terms, tail, nil, cons);
+        for h in flattened(terms, head, nil, cons) {
             for t in &tails {
                 out.push(h.iter().chain(t).copied().collect());
             }
         }
     }
-    if g.items(v).is_none() {
+    if terms.items(v).is_none() {
         out.push(vec![v]);
     }
     out
@@ -34,34 +34,35 @@ fn flattened(g: &mut Grounder, v: Val, nil: Val, cons: u32) -> Vec<Vec<Val>> {
 /// bound of its arguments, in the order ProbLog's library enumerates them;
 /// the caller unifies each with the arguments. `between/3` enumerating its
 /// range is the caller's ([`ground_body`](super::walk::ground_body)).
-pub(super) fn solutions(g: &mut Grounder, b: Builtin, vals: &[Option<Val>]) -> Vec<Vec<Val>> {
-    let (nil, cons) = g.list_syms();
+pub(super) fn solutions(terms: &mut Terms, b: Builtin, vals: &[Option<Val>]) -> Vec<Vec<Val>> {
+    let (nil, cons) = terms.list_syms();
     let nil = Val::Sym(nil);
     let one = |sol: Vec<Val>| vec![sol];
     match b {
         Builtin::Member => {
             let l = vals[1].expect("mode");
-            let (items, _) = g.spine(l, cons);
+            let (items, _) = terms.spine(l, cons);
             items.into_iter().map(|x| vec![x, l]).collect()
         }
         Builtin::Memberchk => {
             let l = vals[1].expect("mode");
-            let (items, _) = g.spine(l, cons);
+            let (items, _) = terms.spine(l, cons);
             let first = match vals[0] {
                 Some(x) => items.into_iter().find(|&y| y == x),
                 None => items.first().copied(),
             };
             first.map_or_else(Vec::new, |x| one(vec![x, l]))
         }
-        Builtin::Append => append_solutions(g, vals, nil, cons),
+        Builtin::Append => append_solutions(terms, vals, nil, cons),
         Builtin::Length => {
             let l = vals[0].expect("mode");
-            g.items(l)
+            terms
+                .items(l)
                 .map_or_else(Vec::new, |items| one(vec![l, Val::Int(items.len() as i64)]))
         }
         Builtin::Last => {
             let l = vals[0].expect("mode");
-            match g.items(l).and_then(|items| items.last().copied()) {
+            match terms.items(l).and_then(|items| items.last().copied()) {
                 Some(x) => one(vec![l, x]),
                 None => Vec::new(),
             }
@@ -73,14 +74,14 @@ pub(super) fn solutions(g: &mut Grounder, b: Builtin, vals: &[Option<Val>]) -> V
         | Builtin::SumList
         | Builtin::Sort
         | Builtin::AppendLists
-        | Builtin::Flatten => list_builtin_solutions(g, b, vals, nil, cons),
+        | Builtin::Flatten => list_builtin_solutions(terms, b, vals, nil, cons),
         // The element itself, the later of equal ones: `M > X` keeps `M`
         // and `M =< X` takes `X`.
-        Builtin::MaxList | Builtin::MinList => extremum_list(g, b, vals[0].expect("mode")),
+        Builtin::MaxList | Builtin::MinList => extremum_list(terms, b, vals[0].expect("mode")),
         // The pairs `(G, V)` of a list by their groups `G`, in the order of
         // each group's first pair, a group with its values in order, as
         // ProbLog's library(lists) groups them.
-        Builtin::EnumGroups => enum_groups(g, vals[0].expect("mode"), nil),
+        Builtin::EnumGroups => enum_groups(terms, vals[0].expect("mode"), nil),
         Builtin::Between => match (vals[0], vals[1], vals[2]) {
             (Some(Val::Int(lo)), Some(Val::Int(hi)), Some(x)) => match x {
                 Val::Int(x) if lo <= x && x <= hi => {
@@ -97,39 +98,39 @@ pub(super) fn solutions(g: &mut Grounder, b: Builtin, vals: &[Option<Val>]) -> V
         | Builtin::Intersection
         | Builtin::Union
         | Builtin::Subtract
-        | Builtin::Delete => set_solutions(g, b, vals, nil, cons),
+        | Builtin::Delete => set_solutions(terms, b, vals, nil, cons),
         // Integers only, as ProbLog's plus/3: the third from the first two,
         // or one of those from the other and the third.
         Builtin::Plus => plus_solutions(vals),
         // The order of the two terms in the standard order: `<`, `=` or `>`.
         Builtin::Compare => {
             let (a, b) = (vals[1].expect("mode"), vals[2].expect("mode"));
-            let (x, y) = (g.term_of(a), g.term_of(b));
+            let (x, y) = (terms.term_of(a), terms.term_of(b));
             let order = match term_cmp(&x, &y) {
                 std::cmp::Ordering::Less => "<",
                 std::cmp::Ordering::Equal => "=",
                 std::cmp::Ordering::Greater => ">",
             };
-            let order = Val::Sym(g.syms.intern(&Name::from(order)));
+            let order = Val::Sym(terms.syms.intern(&Name::from(order)));
             one(vec![order, a, b])
         }
         Builtin::IsList => {
             let l = vals[0].expect("mode");
-            g.items(l).map_or_else(Vec::new, |_| one(vec![l]))
+            terms.items(l).map_or_else(Vec::new, |_| one(vec![l]))
         }
         // A value is never a variable.
         Builtin::Var => Vec::new(),
         Builtin::Nonvar => one(vec![vals[0].expect("mode")]),
         // `T =.. L`: the list of a term's name and arguments, `[T]` for an
         // atom or a number; or the term of such a list.
-        Builtin::Univ => univ_solutions(g, vals, nil),
+        Builtin::Univ => univ_solutions(terms, vals, nil),
         // The test before a call of a goal that is a variable.
-        Builtin::Callable => callable_solutions(g, vals),
+        Builtin::Callable => callable_solutions(terms, vals),
     }
 }
 
 fn list_builtin_solutions(
-    g: &mut Grounder,
+    terms: &mut Terms,
     b: Builtin,
     vals: &[Option<Val>],
     nil: Val,
@@ -140,20 +141,20 @@ fn list_builtin_solutions(
         // Each item with the list without it, from the first.
         Builtin::Select => {
             let l = vals[1].expect("mode");
-            let (items, tails) = g.spine(l, cons);
+            let (items, tails) = terms.spine(l, cons);
             let end = tails[items.len()];
             (0..items.len())
                 .map(|k| {
                     let rest: Vec<Val> =
                         items[..k].iter().chain(&items[k + 1..]).copied().collect();
-                    vec![items[k], l, g.make_list(&rest, end)]
+                    vec![items[k], l, terms.make_list(&rest, end)]
                 })
                 .collect()
         }
         Builtin::Nth0 | Builtin::Nth1 => {
             let base = i64::from(b == Builtin::Nth1);
             let l = vals[1].expect("mode");
-            let (items, _) = g.spine(l, cons);
+            let (items, _) = terms.spine(l, cons);
             match vals[0] {
                 Some(Val::Int(i)) => usize::try_from(i - base)
                     .ok()
@@ -169,25 +170,25 @@ fn list_builtin_solutions(
         }
         Builtin::Reverse => {
             let l = vals[0].expect("mode");
-            g.items(l).map_or_else(Vec::new, |mut items| {
+            terms.items(l).map_or_else(Vec::new, |mut items| {
                 items.reverse();
-                let r = g.make_list(&items, nil);
+                let r = terms.make_list(&items, nil);
                 one(vec![l, r])
             })
         }
         // `B is A + X` from `A = 0`, left to right.
         Builtin::SumList => {
             let l = vals[0].expect("mode");
-            let sum = g.items(l).map(|items| {
+            let sum = terms.items(l).map(|items| {
                 items.iter().try_fold(Num::I(0), |acc, &x| {
-                    Ok::<_, NoValue>(ArithFn::Add.value(&[acc, g.num(x)?])?.rounded())
+                    Ok::<_, NoValue>(ArithFn::Add.value(&[acc, terms.num(x)?])?.rounded())
                 })
             });
             match sum {
                 Some(Ok(s)) => one(vec![l, s.val()]),
                 Some(Err(why)) => {
                     if let Some(e) = why.error() {
-                        g.fail(e);
+                        terms.fail(e);
                     }
                     Vec::new()
                 }
@@ -197,16 +198,16 @@ fn list_builtin_solutions(
         // The items in the standard order of terms, equal ones once.
         Builtin::Sort => {
             let l = vals[0].expect("mode");
-            let (mut items, _) = g.spine(l, cons);
-            items.sort_by(|&x, &y| term_cmp(&g.term_of(x), &g.term_of(y)));
+            let (mut items, _) = terms.spine(l, cons);
+            items.sort_by(|&x, &y| term_cmp(&terms.term_of(x), &terms.term_of(y)));
             items.dedup();
-            let s = g.make_list(&items, nil);
+            let s = terms.make_list(&items, nil);
             one(vec![l, s])
         }
         // The lists concatenated, the last as the tail, as `append/2`'s
         // clauses concatenate them.
         Builtin::AppendLists => {
-            let lists = g.items(vals[0].expect("mode"));
+            let lists = terms.items(vals[0].expect("mode"));
             let Some((&last, init)) = lists.as_deref().and_then(<[Val]>::split_last) else {
                 return match lists {
                     Some(_) => one(vec![vals[0].expect("mode"), nil]),
@@ -215,19 +216,19 @@ fn list_builtin_solutions(
             };
             let mut items = Vec::new();
             for &l in init {
-                match g.items(l) {
+                match terms.items(l) {
                     Some(xs) => items.extend(xs),
                     None => return Vec::new(),
                 }
             }
-            let joined = g.make_list(&items, last);
+            let joined = terms.make_list(&items, last);
             one(vec![vals[0].expect("mode"), joined])
         }
         Builtin::Flatten => {
             let l = vals[0].expect("mode");
-            flattened(g, l, nil, cons)
+            flattened(terms, l, nil, cons)
                 .into_iter()
-                .map(|items| vec![l, g.make_list(&items, nil)])
+                .map(|items| vec![l, terms.make_list(&items, nil)])
                 .collect()
         }
         _ => unreachable!(),
@@ -249,20 +250,20 @@ fn plus_solutions(vals: &[Option<Val>]) -> Vec<Vec<Val>> {
     sol.map_or_else(Vec::new, |s| vec![s.map(Val::Int).to_vec()])
 }
 
-fn univ_solutions(g: &mut Grounder, vals: &[Option<Val>], nil: Val) -> Vec<Vec<Val>> {
+fn univ_solutions(terms: &mut Terms, vals: &[Option<Val>], nil: Val) -> Vec<Vec<Val>> {
     match vals {
         [Some(t), _] => {
             let parts = match *t {
-                Val::Fn(id) => g.terms.keys.list(id as usize).to_vec(),
+                Val::Fn(id) => terms.keys.list(id as usize).to_vec(),
                 v => vec![v],
             };
-            let l = g.make_list(&parts, nil);
+            let l = terms.make_list(&parts, nil);
             vec![vec![*t, l]]
         }
-        [None, Some(l)] => match univ(g, *l) {
+        [None, Some(l)] => match univ(terms, *l) {
             Ok(t) => vec![vec![t, *l]],
             Err(e) => {
-                g.fail(e);
+                terms.fail(e);
                 Vec::new()
             }
         },
@@ -270,17 +271,17 @@ fn univ_solutions(g: &mut Grounder, vals: &[Option<Val>], nil: Val) -> Vec<Vec<V
     }
 }
 
-fn append_solutions(g: &mut Grounder, vals: &[Option<Val>], nil: Val, cons: u32) -> Vec<Vec<Val>> {
+fn append_solutions(terms: &mut Terms, vals: &[Option<Val>], nil: Val, cons: u32) -> Vec<Vec<Val>> {
     match (vals[0], vals[1], vals[2]) {
-        (Some(a), Some(b), _) => match g.items(a) {
-            Some(items) => vec![vec![a, b, g.make_list(&items, b)]],
+        (Some(a), Some(b), _) => match terms.items(a) {
+            Some(items) => vec![vec![a, b, terms.make_list(&items, b)]],
             None => Vec::new(),
         },
         (a, b, Some(c)) => {
-            let (items, tails) = g.spine(c, cons);
+            let (items, tails) = terms.spine(c, cons);
             // The splits a bound prefix or suffix names, or all of them.
             let splits: Vec<usize> = match (a, b) {
-                (Some(a), _) => match g.items(a) {
+                (Some(a), _) => match terms.items(a) {
                     Some(p) if items.starts_with(&p) => vec![p.len()],
                     _ => Vec::new(),
                 },
@@ -289,31 +290,31 @@ fn append_solutions(g: &mut Grounder, vals: &[Option<Val>], nil: Val, cons: u32)
             };
             splits
                 .into_iter()
-                .map(|k| vec![g.make_list(&items[..k], nil), tails[k], c])
+                .map(|k| vec![terms.make_list(&items[..k], nil), tails[k], c])
                 .collect()
         }
         _ => unreachable!("append/3's mode"),
     }
 }
 
-fn extremum_list(g: &mut Grounder, b: Builtin, l: Val) -> Vec<Vec<Val>> {
+fn extremum_list(terms: &mut Terms, b: Builtin, l: Val) -> Vec<Vec<Val>> {
     let keeps = if b == Builtin::MaxList {
         std::cmp::Ordering::Greater
     } else {
         std::cmp::Ordering::Less
     };
-    let best = g.items(l).and_then(|items| {
+    let best = terms.items(l).and_then(|items| {
         let (&first, rest) = items.split_first()?;
         rest.iter().try_fold(first, |m, &x| {
-            let ord = num_order(g.num(m).ok()?, g.num(x).ok()?)?;
+            let ord = num_order(terms.num(m).ok()?, terms.num(x).ok()?)?;
             Some(if ord == keeps { m } else { x })
         })
     });
     best.map_or_else(Vec::new, |m| vec![vec![l, m]])
 }
 
-fn enum_groups(g: &mut Grounder, l: Val, nil: Val) -> Vec<Vec<Val>> {
-    let Some(pairs) = g.items(l) else {
+fn enum_groups(terms: &mut Terms, l: Val, nil: Val) -> Vec<Vec<Val>> {
+    let Some(pairs) = terms.items(l) else {
         return Vec::new();
     };
     let mut groups: Vec<(Val, Vec<Val>)> = Vec::new();
@@ -322,7 +323,7 @@ fn enum_groups(g: &mut Grounder, l: Val, nil: Val) -> Vec<Vec<Val>> {
         let Val::Fn(id) = p else {
             return Vec::new();
         };
-        let &[_, k, v, ..] = g.terms.keys.list(id as usize) else {
+        let &[_, k, v, ..] = terms.keys.list(id as usize) else {
             return Vec::new();
         };
         let at = *index.entry(k).or_insert_with(|| {
@@ -333,24 +334,24 @@ fn enum_groups(g: &mut Grounder, l: Val, nil: Val) -> Vec<Vec<Val>> {
     }
     groups
         .into_iter()
-        .map(|(k, vs)| vec![l, k, g.make_list(&vs, nil)])
+        .map(|(k, vs)| vec![l, k, terms.make_list(&vs, nil)])
         .collect()
 }
 
 fn set_solutions(
-    g: &mut Grounder,
+    terms: &mut Terms,
     b: Builtin,
     vals: &[Option<Val>],
     nil: Val,
     cons: u32,
 ) -> Vec<Vec<Val>> {
     let (l, other) = (vals[0].expect("mode"), vals[1].expect("mode"));
-    let Some(items) = g.items(l) else {
+    let Some(items) = terms.items(l) else {
         return Vec::new();
     };
     let set = match b {
         Builtin::Delete => vec![other],
-        _ => g.spine(other, cons).0,
+        _ => terms.spine(other, cons).0,
     };
     let kept = |keep_members: bool| -> Vec<Val> {
         items
@@ -362,35 +363,35 @@ fn set_solutions(
     match b {
         Builtin::Subset if items.iter().all(|x| set.contains(x)) => vec![vec![l, other]],
         Builtin::Subset => Vec::new(),
-        Builtin::Intersection => vec![vec![l, other, g.make_list(&kept(true), nil)]],
+        Builtin::Intersection => vec![vec![l, other, terms.make_list(&kept(true), nil)]],
         // `union(Xs, Ys, R)`: the items not in `Ys`, then `Ys`.
-        Builtin::Union => vec![vec![l, other, g.make_list(&kept(false), other)]],
-        _ => vec![vec![l, other, g.make_list(&kept(false), nil)]],
+        Builtin::Union => vec![vec![l, other, terms.make_list(&kept(false), other)]],
+        _ => vec![vec![l, other, terms.make_list(&kept(false), nil)]],
     }
 }
 
-fn callable_solutions(g: &mut Grounder, vals: &[Option<Val>]) -> Vec<Vec<Val>> {
+fn callable_solutions(terms: &mut Terms, vals: &[Option<Val>]) -> Vec<Vec<Val>> {
     let vals: Vec<Val> = vals.iter().map(|v| v.expect("mode")).collect();
     let goal = match vals[0] {
         Val::Sym(name) => Some((name, 0)),
-        Val::Fn(id) => match g.terms.keys.list(id as usize) {
+        Val::Fn(id) => match terms.keys.list(id as usize) {
             [Val::Sym(name), args @ ..] => Some((*name, args.len())),
             _ => unreachable!("a term's key starts with its name"),
         },
         Val::Int(_) | Val::Float(_) => None,
     };
     let outcome = match goal {
-        Some((name, k)) => callable(g, name, k, &vals[1..]),
+        Some((name, k)) => callable(terms, name, k, &vals[1..]),
         None => Err(GroundError::Unsupported(format!(
             "call/N of {}, which is no goal (ProbLog's type error)",
-            g.term_of(vals[0])
+            terms.term_of(vals[0])
         ))),
     };
     match outcome {
         Ok(true) => vec![vals],
         Ok(false) => Vec::new(),
         Err(e) => {
-            g.fail(e);
+            terms.fail(e);
             Vec::new()
         }
     }
@@ -405,7 +406,7 @@ fn callable_solutions(g: &mut Grounder, vals: &[Option<Val>]) -> Vec<Vec<Val>> {
 /// (`:- unknown(fail).`), where it fails. tddlog calls a built-in only
 /// where it is written, not through a variable, and refuses it.
 pub(super) fn callable(
-    g: &mut Grounder,
+    terms: &mut Terms,
     name: u32,
     k: usize,
     test: &[Val],
@@ -413,10 +414,10 @@ pub(super) fn callable(
     let &[Val::Int(n), list, Val::Sym(unknown)] = test else {
         unreachable!("the library writes the test")
     };
-    let items = g.items(list).expect("the library writes a list");
+    let items = terms.items(list).expect("the library writes a list");
     let listed = items.iter().any(|&item| match item {
         Val::Fn(id) => {
-            let key = g.terms.keys.list(id as usize);
+            let key = terms.keys.list(id as usize);
             key[1] == Val::Sym(name) && key[2] == Val::Int(k as i64)
         }
         _ => false,
@@ -424,13 +425,13 @@ pub(super) fn callable(
     if listed {
         return Ok(true);
     }
-    let pred = g.syms.names[name as usize].clone();
+    let pred = terms.syms.names[name as usize].clone();
     let arity = k + n as usize;
     // ProbLog's call/N finds no clauses for a conjunction or a
     // disjunction.
     let builtin =
         super::super::terms::problog_builtin(&pred, arity) && !matches!(&*pred, "," | ";");
-    if !builtin && &*g.syms.names[unknown as usize] == "fail" {
+    if !builtin && &*terms.syms.names[unknown as usize] == "fail" {
         return Ok(false);
     }
     let through = format!("called through call/{}", n + 1);
@@ -447,18 +448,20 @@ pub(super) fn callable(
 /// The term `T` of `T =.. l` for a ground `l`: its only item, or the
 /// compound of its first item, an atom, over the others. ProbLog's call
 /// mode error otherwise.
-fn univ(g: &mut Grounder, l: Val) -> Result<Val, GroundError> {
-    let error = |g: &mut Grounder, why: &str| {
+fn univ(terms: &mut Terms, l: Val) -> Result<Val, GroundError> {
+    let error = |terms: &mut Terms, why: &str| {
         GroundError::Unsupported(format!(
             "_ =.. {}: {why} (ProbLog's call mode error)",
-            g.term_of(l)
+            terms.term_of(l)
         ))
     };
-    match g.items(l).as_deref() {
+    match terms.items(l).as_deref() {
         Some([t]) => Ok(*t),
-        Some([Val::Sym(name), args @ ..]) if !args.is_empty() => Ok(g.intern_fn(*name, args, true)),
-        Some([]) => Err(error(g, "an empty list")),
-        Some(_) => Err(error(g, "its first item is no atom")),
-        None => Err(error(g, "no list")),
+        Some([Val::Sym(name), args @ ..]) if !args.is_empty() => {
+            Ok(terms.intern_fn(*name, args, true))
+        }
+        Some([]) => Err(error(terms, "an empty list")),
+        Some(_) => Err(error(terms, "its first item is no atom")),
+        None => Err(error(terms, "no list")),
     }
 }

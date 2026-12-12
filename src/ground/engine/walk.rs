@@ -43,7 +43,11 @@ fn unify_args(args: &[Arg], vals: &[Val], subst: &mut [Option<Val>], bound: &mut
 /// whose shared variables have the values `shared`, each with the literal
 /// of the worlds where it is the list ([`lists::collect`]); `None` where the
 /// grounding is given up.
-pub(super) fn collect(g: &mut Grounder, c: &ICollect, shared: &[Val]) -> Option<Vec<lists::Listed>> {
+pub(super) fn collect(
+    g: &mut Grounder,
+    c: &ICollect,
+    shared: &[Val],
+) -> Option<Vec<lists::Listed>> {
     let k = shared.len();
     let bound: Vec<(usize, Val)> = shared.iter().copied().enumerate().collect();
     let candidates = {
@@ -60,7 +64,7 @@ pub(super) fn collect(g: &mut Grounder, c: &ICollect, shared: &[Val]) -> Option<
     match lists::collect(g, &answers, c.gather, &c.text) {
         Ok(l) => Some(l),
         Err(e) => {
-            g.fail(e);
+            g.terms.fail(e);
             None
         }
     }
@@ -118,8 +122,8 @@ impl lists::Source for Grounder<'_> {
     }
 
     fn list(&mut self, items: &[Val]) -> Val {
-        let (nil, _) = self.list_syms();
-        self.make_list(items, Val::Sym(nil))
+        let (nil, _) = self.terms.list_syms();
+        self.terms.make_list(items, Val::Sym(nil))
     }
 
     fn show(&mut self, a: u32) -> String {
@@ -561,7 +565,7 @@ pub(super) fn ground_body(
                 // The literals before the one that raised it all hold.
                 Some(_) => {
                     let d = w.deferred.pop().expect("an error deferred");
-                    g.fail(d.error);
+                    g.terms.fail(d.error);
                     return;
                 }
                 None => keep_walked(g, rule, &w.subst, &w.body_atoms),
@@ -570,7 +574,7 @@ pub(super) fn ground_body(
             i += 1;
             continue;
         } else {
-            let clean = g.error.is_none();
+            let clean = g.terms.error.is_none();
             let alts = enter(g, rule, i, delta, &w.subst, checking.is_some());
             if clean && defer(g, rule, i, w.choices.len(), &mut w.deferred) {
                 i += 1;
@@ -595,7 +599,7 @@ pub(super) fn ground_body(
             while w.deferred.last().is_some_and(|d| d.choices >= n) {
                 w.deferred.pop();
             }
-            let clean = g.error.is_none();
+            let clean = g.terms.error.is_none();
             let took = take(
                 g,
                 rule,
@@ -631,7 +635,7 @@ pub(super) fn defer(
     choices: usize,
     deferred: &mut Vec<Deferred>,
 ) -> bool {
-    if !matches!(g.error, Some(GroundError::Arithmetic(_))) {
+    if !matches!(g.terms.error, Some(GroundError::Arithmetic(_))) {
         return false;
     }
     let demand = g.preds[rule.head.0 as usize].control;
@@ -643,7 +647,7 @@ pub(super) fn defer(
     if !demand && (i + 1..rule.body.len()).all(read) {
         return false;
     }
-    let error = g.error.take().expect("an arithmetic error");
+    let error = g.terms.error.take().expect("an arithmetic error");
     if demand {
         // The literal fails.
         return false;
@@ -807,16 +811,16 @@ pub(super) fn enter(
                 };
             }
             Alts::Solutions {
-                sols: solutions(g, *b, &vals),
+                sols: solutions(&mut g.terms, *b, &vals),
                 next: 0,
             }
         }
         ILit::Collect(c) => {
             if let Some(v) = arg_val(&c.result, subst)
-                && g.items(v).is_none()
+                && g.terms.items(v).is_none()
             {
-                let result = g.term_of(v);
-                g.fail(lists::not_a_list(&c.text, &result));
+                let result = g.terms.term_of(v);
+                g.terms.fail(lists::not_a_list(&c.text, &result));
                 return Alts::Spent;
             }
             let shared = resolve(&c.shared, subst);
@@ -995,14 +999,17 @@ fn take_once(
         }
         ILit::Cmp(op, a, b) => {
             let arithmetic = op.arithmetic();
-            let sides = [side(g, a, subst, arithmetic), side(g, b, subst, arithmetic)];
+            let sides = [
+                side(&g.terms, a, subst, arithmetic),
+                side(&g.terms, b, subst, arithmetic),
+            ];
             let [x, y] = sides.map(|s| s.map_err(NoValue::error));
             match (x, y) {
                 (Err(Some(e)), _) | (_, Err(Some(e))) => {
-                    g.fail(e);
+                    g.terms.fail(e);
                     false
                 }
-                (Ok(x), Ok(y)) => compare(g, *op, x, y),
+                (Ok(x), Ok(y)) => compare(&mut g.terms, *op, x, y),
                 (Err(None), Ok(y)) if *op == CmpOp::Eq => match a.as_arg() {
                     Some(Arg::Var(v)) => {
                         bind(subst, trail, *v, y);
@@ -1022,11 +1029,11 @@ fn take_once(
             }
         }
         ILit::Is(v, e) => {
-            let x = match eval_num(g, e, subst) {
+            let x = match eval_num(&g.terms, e, subst) {
                 Ok(n) => n.rounded().val(),
                 Err(why) => {
                     if let Some(e) = why.error() {
-                        g.fail(e);
+                        g.terms.fail(e);
                     }
                     return false;
                 }
@@ -1046,14 +1053,14 @@ fn take_once(
             Some(_) => false,
             None => {
                 let vals = resolve(args, subst);
-                let v = g.intern_fn(*name, &vals, true);
+                let v = g.terms.intern_fn(*name, &vals, true);
                 unify_args(std::slice::from_ref(target), &[v], subst, trail)
             }
         },
         // A negated built-in holds where no solution matches its arguments.
         ILit::Builtin(b, args, _) => {
             let vals: Vec<Option<Val>> = args.iter().map(|a| arg_val(a, subst)).collect();
-            !solutions(g, *b, &vals).iter().any(|s| {
+            !solutions(&mut g.terms, *b, &vals).iter().any(|s| {
                 args.iter()
                     .zip(s)
                     .all(|(a, v)| arg_val(a, subst) == Some(*v))
