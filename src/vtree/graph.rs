@@ -53,7 +53,7 @@ pub(crate) fn facts_by_level(gp: &GroundProgram, deps: &Deps) -> Vec<AtomId> {
         let above = scc
             .iter()
             .flat_map(|&h| &deps.by_head[h as usize])
-            .flat_map(|&ri| &gp.rules[ri].body)
+            .flat_map(|&ri| &gp.rules()[ri].body)
             .map(|l| component[l.atom() as usize])
             .filter(|&d| d != usize::MAX && d != c)
             .map(|d| level[d] + 1)
@@ -75,7 +75,7 @@ pub(super) fn facts_at_first_use<'a>(
     // Derived atoms count as seen, so that one byte per literal tells a
     // fact not seen yet.
     let mut seen: Vec<bool> = gp
-        .kinds
+        .kinds()
         .iter()
         .map(|k| matches!(k, AtomKind::Derived))
         .collect();
@@ -83,7 +83,7 @@ pub(super) fn facts_at_first_use<'a>(
     for scc in components {
         for &h in scc {
             for &ri in &by_head[h as usize] {
-                for l in &gp.rules[ri].body {
+                for l in &gp.rules()[ri].body {
                     let a = l.atom();
                     if !seen[a as usize] {
                         seen[a as usize] = true;
@@ -137,7 +137,7 @@ pub(super) fn edges_of_cliques(cliques: &[Vec<usize>]) -> Vec<(usize, usize)> {
 pub(crate) fn interaction_edges(gp: &GroundProgram) -> Vec<(u32, u32)> {
     let alone = observed_false_alone(gp);
     let cliques: Vec<Vec<usize>> = gp
-        .rules
+        .rules()
         .iter()
         .flat_map(|r| r.bodies().map(|body| (r.head, body)))
         .map(|(head, body)| {
@@ -796,7 +796,7 @@ mod tests {
     }
 
     fn atom(gp: &GroundProgram, name: &str) -> u32 {
-        gp.atoms
+        gp.atoms()
             .iter()
             .position(|a| a.to_string() == name)
             .expect("an atom of the program") as u32
@@ -889,7 +889,7 @@ mod tests {
     fn interaction_graph_has_a_clique_per_rule() {
         let gp = ground_smokers();
         let edges: FxHashSet<(u32, u32)> = interaction_edges(&gp).into_iter().collect();
-        for r in &gp.rules {
+        for r in gp.rules() {
             let mut atoms: Vec<AtomId> = std::iter::once(r.head)
                 .chain(r.body.iter().map(|l| l.atom()))
                 .collect();

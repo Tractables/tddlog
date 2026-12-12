@@ -130,7 +130,7 @@ pub(crate) fn query_parts(
         .iter()
         .map(|r| {
             r.iter()
-                .zip(&gp.kinds)
+                .zip(gp.kinds())
                 .map(|(&r, k)| r && matches!(k, AtomKind::Fact(_)))
                 .collect()
         })
@@ -217,7 +217,7 @@ fn query_groups(gp: &GroundProgram) -> Option<Groups> {
             }
             for &ri in &by_head[a as usize] {
                 from.extend(
-                    gp.rules[ri]
+                    gp.rules()[ri]
                         .body
                         .iter()
                         .map(|l| l.atom())
@@ -240,7 +240,7 @@ fn query_groups(gp: &GroundProgram) -> Option<Groups> {
         let c = component[q as usize];
         for &ri in &by_head[q as usize] {
             from.extend(
-                gp.rules[ri]
+                gp.rules()[ri]
                     .body
                     .iter()
                     .map(|l| l.atom())

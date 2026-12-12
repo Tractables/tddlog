@@ -2,7 +2,6 @@
 //! remaining atoms.
 
 use std::collections::VecDeque;
-use std::sync::OnceLock;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -24,15 +23,15 @@ enum Status {
 /// its rules are dead. Afterwards satisfied literals are removed from bodies,
 /// dead rules are dropped, and a true atom keeps a single empty-body rule.
 pub(crate) fn propagate_certain(gp: &mut GroundProgram) {
-    let n = gp.atoms.len();
+    let n = gp.atoms().len();
     let mut status = vec![Status::Unknown; n];
     let mut live_rules = vec![0usize; n];
-    for r in &gp.rules {
+    for r in gp.rules() {
         live_rules[r.head as usize] += 1;
     }
     let mut queue: VecDeque<AtomId> = VecDeque::new();
     for a in 0..n {
-        match gp.kinds[a] {
+        match gp.kinds()[a] {
             AtomKind::Fact(p) if p.not <= 0.0 => {
                 status[a] = Status::True;
                 queue.push_back(a as AtomId);
@@ -48,7 +47,7 @@ pub(crate) fn propagate_certain(gp: &mut GroundProgram) {
             _ => {}
         }
     }
-    for r in &gp.rules {
+    for r in gp.rules() {
         if r.body.is_empty() && status[r.head as usize] == Status::Unknown {
             status[r.head as usize] = Status::True;
             queue.push_back(r.head);
@@ -66,10 +65,10 @@ pub(crate) fn propagate_certain(gp: &mut GroundProgram) {
     // reading each atom is built only where something does. A network's
     // switches of probability one, and the atoms the cover makes certain,
     // decide nothing further.
-    let mut rule_dead = vec![false; gp.rules.len()];
+    let mut rule_dead = vec![false; gp.rules().len()];
     let mut live = live_rules.clone();
     let mut decides = false;
-    for (ri, r) in gp.rules.iter().enumerate() {
+    for (ri, r) in gp.rules().iter().enumerate() {
         let h = r.head as usize;
         let mut unsatisfied = 0usize;
         for l in &r.body {
@@ -94,7 +93,7 @@ pub(crate) fn propagate_certain(gp: &mut GroundProgram) {
         propagate(gp, &mut status, &mut rule_dead, live_rules, queue);
     }
     // Rewrite, the bodies in place.
-    let old = std::mem::take(&mut gp.rules);
+    let old = std::mem::take(gp.rules_mut());
     let mut rules = Vec::with_capacity(old.len());
     let mut has_true_rule = vec![false; n];
     for (i, mut r) in old.into_iter().enumerate() {
@@ -115,20 +114,20 @@ pub(crate) fn propagate_certain(gp: &mut GroundProgram) {
     }
     // A fact that is certain is no longer a random variable.
     for a in 0..n {
-        if let AtomKind::Fact(_) = gp.kinds[a] {
+        if let AtomKind::Fact(_) = gp.kinds()[a] {
             match status[a] {
                 Status::True => {
-                    gp.kinds[a] = AtomKind::Derived;
+                    gp.kinds_mut()[a] = AtomKind::Derived;
                     if !has_true_rule[a] {
                         rules.push(GroundRule::new(a as AtomId, Vec::new()));
                     }
                 }
-                Status::False => gp.kinds[a] = AtomKind::Derived,
+                Status::False => gp.kinds_mut()[a] = AtomKind::Derived,
                 Status::Unknown => {}
             }
         }
     }
-    gp.rules = rules;
+    *gp.rules_mut() = rules;
 }
 
 /// The propagation of [`propagate_certain`] from the atoms in `queue`,
@@ -143,7 +142,7 @@ fn propagate(
     mut queue: VecDeque<AtomId>,
 ) {
     let readers = gp.readers(|ri, _| ri);
-    let mut unsatisfied: Vec<usize> = gp.rules.iter().map(|r| r.body.len()).collect();
+    let mut unsatisfied: Vec<usize> = gp.rules().iter().map(|r| r.body.len()).collect();
     while let Some(a) = queue.pop_front() {
         let st = status[a as usize];
         // A rule that reads `a` twice is listed twice, and its literals of
@@ -158,7 +157,7 @@ fn propagate(
             if rule_dead[ri] {
                 continue;
             }
-            for l in &gp.rules[ri].body {
+            for l in &gp.rules()[ri].body {
                 if l.atom() != a {
                     continue;
                 }
@@ -168,14 +167,14 @@ fn propagate(
                 );
                 if satisfied {
                     unsatisfied[ri] -= 1;
-                    let h = gp.rules[ri].head;
+                    let h = gp.rules()[ri].head;
                     if unsatisfied[ri] == 0 && status[h as usize] == Status::Unknown {
                         status[h as usize] = Status::True;
                         queue.push_back(h);
                     }
                 } else {
                     rule_dead[ri] = true;
-                    let h = gp.rules[ri].head;
+                    let h = gp.rules()[ri].head;
                     live_rules[h as usize] -= 1;
                     if live_rules[h as usize] == 0 && status[h as usize] == Status::Unknown {
                         status[h as usize] = Status::False;
@@ -224,11 +223,11 @@ fn propagate(
 /// `families` layout's width went from 8 to 16 (out of memory at 8 GB,
 /// against 0.8 s for the program as written).
 pub(crate) fn merge_equal_atoms(gp: &mut GroundProgram) {
-    let n = gp.atoms.len();
+    let n = gp.atoms().len();
     // What a query or evidence names keeps its identity (a query driver's
     // `$query` atom among them), so the printed program defines it.
     let mut away: Vec<bool> = gp
-        .atoms
+        .atoms()
         .iter()
         .map(|a| a.name.starts_with('$') && !gp.written.contains(&a.name))
         .collect();
@@ -239,10 +238,10 @@ pub(crate) fn merge_equal_atoms(gp: &mut GroundProgram) {
         // Atoms merge only where one is merged away: where no derived atom
         // with rules is, nothing is grouped or hashed.
         let mut ruled = vec![false; n];
-        for r in &gp.rules {
+        for r in gp.rules() {
             ruled[r.head as usize] = true;
         }
-        let merged_away = |a: usize| away[a] && gp.kinds[a] == AtomKind::Derived && ruled[a];
+        let merged_away = |a: usize| away[a] && gp.kinds()[a] == AtomKind::Derived && ruled[a];
         if !(0..n).any(merged_away) {
             return;
         }
@@ -262,7 +261,9 @@ pub(crate) fn merge_equal_atoms(gp: &mut GroundProgram) {
         // hundreds of thousands of atoms with bodies of its own, almost
         // nowhere.
         let candidate = |a: usize| {
-            gp.kinds[a] == AtomKind::Derived && !by_head[a].is_empty() && shared.contains(&hash[a])
+            gp.kinds()[a] == AtomKind::Derived
+                && !by_head[a].is_empty()
+                && shared.contains(&hash[a])
         };
         let mut met: FxHashMap<u64, bool> = FxHashMap::default();
         for a in (0..n).filter(|&a| candidate(a)) {
@@ -304,18 +305,18 @@ pub(crate) fn merge_equal_atoms(gp: &mut GroundProgram) {
             }
             a
         };
-        gp.rules.retain(|r| root(r.head) == r.head);
+        gp.retain_rules(|r| root(r.head) == r.head);
         // Where no body reads an atom merged away, the bodies stay as they
         // are, and another round would find the atoms left with the same
         // bodies as before, of which none is merged away or one alone.
         if !gp
-            .rules
+            .rules()
             .iter()
             .any(|r| r.body.iter().any(|l| into[l.atom() as usize] != l.atom()))
         {
             return;
         }
-        for r in &mut gp.rules {
+        for r in gp.rules_mut() {
             for l in &mut r.body {
                 *l = GLit::new(root(l.atom()), l.is_positive());
             }
@@ -330,7 +331,7 @@ fn rules_key(gp: &GroundProgram, rules: &[usize]) -> Vec<Vec<GLit>> {
     let mut key: Vec<Vec<GLit>> = rules
         .iter()
         .map(|&ri| {
-            let mut body = gp.rules[ri].body.clone();
+            let mut body = gp.rules()[ri].body.clone();
             body.sort_unstable();
             body.dedup();
             body
@@ -346,9 +347,9 @@ fn rules_key(gp: &GroundProgram, rules: &[usize]) -> Vec<Vec<GLit>> {
 /// bodies have the same hash. Zero for the other atoms.
 fn body_set_hashes(gp: &GroundProgram, by_head: &RulesByHead) -> Vec<u64> {
     let (mut lits, mut bodies) = (Vec::new(), Vec::new());
-    let mut hashes = vec![0; gp.atoms.len()];
+    let mut hashes = vec![0; gp.atoms().len()];
     for (a, rules) in by_head.iter().enumerate() {
-        if gp.kinds[a] == AtomKind::Derived && !rules.is_empty() {
+        if gp.kinds()[a] == AtomKind::Derived && !rules.is_empty() {
             hashes[a] = rules_hash(gp, rules, &mut lits, &mut bodies);
         }
     }
@@ -366,7 +367,7 @@ fn rules_hash(
     bodies.clear();
     for &ri in rules {
         lits.clear();
-        lits.extend_from_slice(&gp.rules[ri].body);
+        lits.extend_from_slice(&gp.rules()[ri].body);
         // A strictly increasing body is a set already.
         if !lits.windows(2).all(|w| w[0] < w[1]) {
             lits.sort_unstable();
@@ -383,7 +384,7 @@ fn rules_hash(
 /// compact. Returns the new number of each atom ([`renumber`]).
 pub(crate) fn restrict_to_relevant(gp: &mut GroundProgram) -> Vec<AtomId> {
     let by_head = gp.rules_by_head();
-    let mut relevant = vec![false; gp.atoms.len()];
+    let mut relevant = vec![false; gp.atoms().len()];
     let mut stack: Vec<AtomId> = gp.named_atoms().collect();
     while let Some(a) = stack.pop() {
         if relevant[a as usize] {
@@ -391,17 +392,17 @@ pub(crate) fn restrict_to_relevant(gp: &mut GroundProgram) -> Vec<AtomId> {
         }
         relevant[a as usize] = true;
         for &ri in &by_head[a as usize] {
-            for l in &gp.rules[ri].body {
+            for l in &gp.rules()[ri].body {
                 if !relevant[l.atom() as usize] {
                     stack.push(l.atom());
                 }
             }
         }
     }
-    gp.rules.retain(|r| relevant[r.head as usize]);
+    gp.retain_rules(|r| relevant[r.head as usize]);
     // The atoms relevant are the ones the rules kept, the queries and the
     // evidence name, those [`compact`] would mark.
-    keep_used(gp, &relevant)
+    gp.keep_used(&relevant)
 }
 
 /// A derived atom whose only rule is `a :- f` for a fact `f` becomes the
@@ -433,23 +434,23 @@ pub(crate) fn alias_fact_atoms(gp: &mut GroundProgram) {
     // reads one of those alone, `conn(a,b) :- edge(a,b)` over `edge(a,b) :-
     // sw`, becomes a fact in the next.
     while alias_pass(gp) {}
-    compact(gp);
+    gp.compact();
 }
 
 /// One pass of [`alias_fact_atoms`]: whether it made a fact of an atom.
 fn alias_pass(gp: &mut GroundProgram) -> bool {
-    let n = gp.atoms.len();
+    let n = gp.atoms().len();
     let by_head = gp.rules_by_head();
     // The atoms whose only rule reads one fact, positively, by the fact,
     // each fact's in the order of their numbers.
     let mut aliases: FxHashMap<AtomId, Vec<(AtomId, usize)>> = FxHashMap::default();
     for (a, heads) in by_head.iter().enumerate() {
-        if gp.kinds[a] != AtomKind::Derived || heads.len() != 1 {
+        if gp.kinds()[a] != AtomKind::Derived || heads.len() != 1 {
             continue;
         }
         let ri = heads[0];
-        if let [GLit::Pos(f)] = gp.rules[ri].body[..]
-            && let AtomKind::Fact(_) = gp.kinds[f as usize]
+        if let [GLit::Pos(f)] = gp.rules()[ri].body[..]
+            && let AtomKind::Fact(_) = gp.kinds()[f as usize]
         {
             aliases.entry(f).or_default().push((a as AtomId, ri));
         }
@@ -462,7 +463,7 @@ fn alias_pass(gp: &mut GroundProgram) -> bool {
     let cube = queried_cubes(gp);
     let mut uses = vec![0usize; n];
     let mut asked = vec![false; n];
-    for r in &gp.rules {
+    for r in gp.rules() {
         for l in &r.body {
             if cube[r.head as usize] && l.is_positive() {
                 asked[l.atom() as usize] = true;
@@ -484,7 +485,7 @@ fn alias_pass(gp: &mut GroundProgram) -> bool {
             named[a as usize] = true;
         }
     }
-    let mut drop_rule = vec![false; gp.rules.len()];
+    let mut drop_rule = vec![false; gp.rules().len()];
     let mut into: Vec<AtomId> = (0..n as AtomId).collect();
     // The facts asked whose place an atom took, and that atom.
     let mut moved: FxHashMap<AtomId, AtomId> = FxHashMap::default();
@@ -493,12 +494,12 @@ fn alias_pass(gp: &mut GroundProgram) -> bool {
         if atoms.len() != uses[f as usize] {
             continue;
         }
-        let AtomKind::Fact(p) = gp.kinds[f as usize] else {
+        let AtomKind::Fact(p) = gp.kinds()[f as usize] else {
             unreachable!("aliases read facts")
         };
         let (first, ri) = atoms[0];
-        gp.kinds[first as usize] = AtomKind::Fact(p);
-        gp.kinds[f as usize] = AtomKind::Derived; // now unreferenced
+        gp.kinds_mut()[first as usize] = AtomKind::Fact(p);
+        gp.kinds_mut()[f as usize] = AtomKind::Derived; // now unreferenced
         drop_rule[ri] = true;
         aliased = true;
         if asked[f as usize] {
@@ -509,7 +510,7 @@ fn alias_pass(gp: &mut GroundProgram) -> bool {
         for &(a, ri) in &atoms[1..] {
             if named[a as usize] {
                 // A query or evidence names it: it keeps a rule, `a :- first`.
-                gp.rules[ri].body[0] = GLit::Pos(first);
+                gp.rules_mut()[ri].body[0] = GLit::Pos(first);
             } else {
                 drop_rule[ri] = true;
             }
@@ -521,18 +522,17 @@ fn alias_pass(gp: &mut GroundProgram) -> bool {
         return false;
     }
     let mut i = 0;
-    gp.rules.retain(|_| {
+    gp.retain_rules(|_| {
         let keep = !drop_rule[i];
         i += 1;
         keep
     });
     if renamed {
-        for r in &mut gp.rules {
+        for r in gp.rules_mut() {
             for l in &mut r.body {
                 *l = GLit::new(into[l.atom() as usize], l.is_positive());
             }
         }
-        gp.structure = OnceLock::new();
     }
     for (_, id, _) in &mut gp.queries {
         if let Some(a) = id
@@ -542,67 +542,6 @@ fn alias_pass(gp: &mut GroundProgram) -> bool {
         }
     }
     true
-}
-
-/// Renumber atoms so that only those referenced by rules, queries or evidence
-/// remain, preserving relative order. Returns the new number of each atom
-/// ([`renumber`]).
-pub(crate) fn compact(gp: &mut GroundProgram) -> Vec<AtomId> {
-    let n = gp.atoms.len();
-    let mut used = vec![false; n];
-    for r in &gp.rules {
-        used[r.head as usize] = true;
-        for l in &r.body {
-            used[l.atom() as usize] = true;
-        }
-    }
-    for a in gp.named_atoms() {
-        used[a as usize] = true;
-    }
-    keep_used(gp, &used)
-}
-
-/// Keeps the atoms `used` marks, in their order, and drops the others
-/// ([`renumber`]). Returns the new number of each atom.
-fn keep_used(gp: &mut GroundProgram, used: &[bool]) -> Vec<AtomId> {
-    let n = gp.atoms.len();
-    let order: Vec<AtomId> = (0..n as AtomId).filter(|&a| used[a as usize]).collect();
-    // Every atom used keeps its number, and the rules are left as they are
-    // rather than rewritten literal by literal to themselves.
-    if order.len() == n {
-        return order;
-    }
-    renumber(gp, &order)
-}
-
-/// Numbers the atoms of `order` by their place in it and drops the others,
-/// which no rule, query or evidence may name. Returns the new number of
-/// each atom, `AtomId::MAX` for one dropped.
-pub(crate) fn renumber(gp: &mut GroundProgram, order: &[AtomId]) -> Vec<AtomId> {
-    let mut map = vec![u32::MAX; gp.atoms.len()];
-    let mut atoms = Vec::with_capacity(order.len());
-    let mut kinds = Vec::with_capacity(order.len());
-    for &a in order {
-        map[a as usize] = atoms.len() as AtomId;
-        atoms.push(std::mem::take(&mut gp.atoms[a as usize]));
-        kinds.push(gp.kinds[a as usize]);
-    }
-    let m = |a: AtomId| map[a as usize];
-    for r in &mut gp.rules {
-        r.head = m(r.head);
-        for l in &mut r.body {
-            *l = GLit::new(m(l.atom()), l.is_positive());
-        }
-    }
-    for (_, id, _) in &mut gp.queries {
-        *id = id.map(m);
-    }
-    for (_, id, _) in &mut gp.evidence {
-        *id = id.map(m);
-    }
-    gp.atoms = atoms;
-    gp.kinds = kinds;
-    map
 }
 
 #[cfg(test)]
@@ -620,7 +559,10 @@ mod tests {
     }
 
     fn rules_of(gp: &GroundProgram) -> Vec<(AtomId, Vec<GLit>)> {
-        gp.rules.iter().map(|r| (r.head, r.body.clone())).collect()
+        gp.rules()
+            .iter()
+            .map(|r| (r.head, r.body.clone()))
+            .collect()
     }
 
     #[test]
@@ -647,7 +589,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            gp.kinds[..3],
+            gp.kinds()[..3],
             [
                 AtomKind::Derived,
                 AtomKind::Fact(Prob::new(0.5)),
@@ -696,7 +638,7 @@ mod tests {
             (8, &[Neg(4), Pos(6), Pos(7)]),
         ];
         let mut gp = program(&[0.5, 0.0, 0.0, 0.0, 0.3, 0.2], 3, rules);
-        for kind in &mut gp.kinds[1..4] {
+        for kind in &mut gp.kinds_mut()[1..4] {
             *kind = AtomKind::Derived;
         }
         gp.queries = vec![
@@ -706,7 +648,7 @@ mod tests {
         alias_fact_atoms(&mut gp);
         // 0 and 2 go; 1 is the fact of probability 0.5.
         assert_eq!(
-            gp.kinds[..4],
+            gp.kinds()[..4],
             [
                 AtomKind::Fact(Prob::new(0.5)),
                 AtomKind::Derived,
@@ -744,7 +686,7 @@ mod tests {
         alias_fact_atoms(&mut gp);
         // 1 is the fact first, then 2 is, and 3 keeps `3 :- 2`.
         assert_eq!(
-            gp.kinds[..],
+            gp.kinds()[..],
             [
                 AtomKind::Fact(Prob::new(0.5)),
                 AtomKind::Derived,
@@ -759,7 +701,7 @@ mod tests {
         asked.queries.push((Atom::default(), Some(4), true));
         alias_fact_atoms(&mut asked);
         assert_eq!(
-            asked.kinds[..],
+            asked.kinds()[..],
             [AtomKind::Fact(Prob::new(0.5)), AtomKind::Derived]
         );
         assert_eq!(rules_of(&asked), [(1, vec![Pos(0), Pos(0)])]);
@@ -791,7 +733,7 @@ mod tests {
         alias_fact_atoms(&mut gp);
         // 0 goes, and 2 is the fact, as 1 and the rest renumbered.
         assert_eq!(
-            gp.kinds[..],
+            gp.kinds()[..],
             [
                 AtomKind::Fact(Prob::new(0.25)),
                 AtomKind::Fact(Prob::new(0.5)),

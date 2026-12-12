@@ -410,7 +410,7 @@ impl Reads {
                 continue;
             }
             for &ri in &by_head[h] {
-                for l in &gp.rules[ri].body {
+                for l in &gp.rules()[ri].body {
                     let f = resolve(l.atom());
                     if gp.is_fact(f) && seen[f as usize] != h {
                         seen[f as usize] = h;
@@ -550,7 +550,7 @@ impl Reads {
             }
             for &ri in &by_head[h as usize] {
                 let mut part: Vec<(AtomId, bool)> = Vec::new();
-                for l in &gp.rules[ri].body {
+                for l in &gp.rules()[ri].body {
                     let (f, positive) = match copy_of[l.atom() as usize] {
                         Some(g) => (g.atom(), l.is_positive() == g.is_positive()),
                         None => (l.atom(), l.is_positive()),

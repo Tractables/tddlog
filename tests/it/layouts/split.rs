@@ -320,17 +320,17 @@ fn a_table_of_many_values_that_another_reads_keeps_its_negations() {
         let negates = |table: &str| {
             let link = format!("'$c'('{table}");
             let own = format!("'$v'('{table}");
-            gp.rules
+            gp.rules()
                 .iter()
                 .filter(|r| {
-                    let head = gp.atoms[r.head as usize].to_string();
+                    let head = gp.atoms()[r.head as usize].to_string();
                     head.starts_with(table) || head.starts_with(&link)
                 })
                 .any(|r| {
                     r.body.iter().any(|l| {
                         !l.is_positive()
                             && copies.contains(&l.atom())
-                            && !gp.atoms[l.atom() as usize].to_string().starts_with(&own)
+                            && !gp.atoms()[l.atom() as usize].to_string().starts_with(&own)
                     })
                 })
         };
@@ -358,7 +358,7 @@ fn the_parts_of_a_split_table_are_split_again() {
         // A copy's name holds the atom, the unit and the value of each
         // split parent on the way to the part.
         assert!(
-            gp.atoms
+            gp.atoms()
                 .iter()
                 .any(|a| &*a.name == "$v" && a.args.len() == 4),
             "{na}, {nb}, {nd}: c's parts are not split again"
@@ -380,7 +380,7 @@ fn the_parts_of_a_part_go_side_by_side() {
             let (source, expected) = grid(4, 16, nd);
             let gp = common::ground(&source, Rows::Apart, true);
             assert!(
-                gp.atoms
+                gp.atoms()
                     .iter()
                     .any(|a| &*a.name == "$v" && a.args.len() == 4),
                 "{nd}: c's parts are not split again"
@@ -479,7 +479,7 @@ fn row_classes_select_the_rows_of_a_long_spine() {
         let mut sizes = Vec::new();
         for rows in [Rows::Apart, Rows::Classes] {
             let gp = common::ground(&source, rows, true);
-            let classes = gp.atoms.iter().any(|a| a.name.starts_with("$c_c"));
+            let classes = gp.atoms().iter().any(|a| a.name.starts_with("$c_c"));
             assert_eq!(
                 classes,
                 rewritten && rows == Rows::Classes,

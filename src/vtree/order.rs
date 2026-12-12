@@ -59,7 +59,7 @@ pub(super) fn by_roots(
     for (i, c) in sccs.iter().enumerate() {
         for &h in c {
             for &ri in &by_head[h as usize] {
-                for l in &gp.rules[ri].body {
+                for l in &gp.rules()[ri].body {
                     let a = l.atom();
                     let j = comp_of[a as usize];
                     if j == usize::MAX {
@@ -208,7 +208,7 @@ mod tests {
         assert!(is_dependency_order(&gp, &order));
         let roots: Vec<String> = order
             .iter()
-            .map(|c| gp.atoms[c[0] as usize].to_string())
+            .map(|c| gp.atoms()[c[0] as usize].to_string())
             .filter(|name| name.starts_with('o'))
             .collect();
         assert_eq!(roots, ["o1", "o3", "o2", "o4"]);

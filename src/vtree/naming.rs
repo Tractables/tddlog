@@ -105,12 +105,12 @@ pub(crate) fn chained(gp: GroundProgram) -> GroundProgram {
     // stably, keep the rules' own order and each chain's.
     let (first_read, last_rule) = rule_places(&gp, None);
     let mut out = gp.without_rules();
-    let mut rules: Vec<(usize, GroundRule)> = Vec::with_capacity(gp.rules.len());
+    let mut rules: Vec<(usize, GroundRule)> = Vec::with_capacity(gp.rules().len());
     let mut links = 0;
     // Each link by the two literals it conjoins, with the place of its rule:
     // bodies that share the start of their chains share its links.
     let mut made: FxHashMap<(GLit, GLit), (AtomId, usize)> = FxHashMap::default();
-    for (ri, (r, body)) in gp.rules.iter().zip(flat).enumerate() {
+    for (ri, (r, body)) in gp.rules().iter().zip(flat).enumerate() {
         if taken[r.head as usize] {
             continue;
         }
@@ -136,9 +136,8 @@ pub(crate) fn chained(gp: GroundProgram) -> GroundProgram {
                 link = GLit::Pos(a);
                 continue;
             }
-            let a = out.atoms.len() as AtomId;
-            out.atoms.push(Atom::new(NAME, vec![Term::Int(links)]));
-            out.kinds.push(AtomKind::Derived);
+            let a = out.atoms().len() as AtomId;
+            out.push_atom(Atom::new(NAME, vec![Term::Int(links)]), AtomKind::Derived);
             links += 1;
             let i = l.atom() as usize;
             let at_l = match last_rule[i] {
@@ -155,7 +154,7 @@ pub(crate) fn chained(gp: GroundProgram) -> GroundProgram {
         rules.push((key, GroundRule::new(r.head, tail)));
     }
     rules.sort_by_key(|&(key, _)| key);
-    out.rules = rules.into_iter().map(|(_, r)| r).collect();
+    *out.rules_mut() = rules.into_iter().map(|(_, r)| r).collect();
     out.stats.links += links as usize;
     out
 }
@@ -164,7 +163,7 @@ pub(crate) fn chained(gp: GroundProgram) -> GroundProgram {
 /// evidence names.
 fn reads(gp: &GroundProgram) -> Vec<u32> {
     let mut reads = vec![0u32; gp.num_atoms()];
-    for r in &gp.rules {
+    for r in gp.rules() {
         for l in &r.body {
             reads[l.atom() as usize] += 1;
         }
@@ -198,7 +197,7 @@ fn wide_bodies(
 ) -> (Vec<bool>, Vec<Option<Vec<GLit>>>) {
     let n = gp.num_atoms();
     let one_rule = |a: AtomId| match &deps.by_head[a as usize][..] {
-        &[ri] if !gp.rules[ri].pairs => Some(ri),
+        &[ri] if !gp.rules()[ri].pairs => Some(ri),
         _ => None,
     };
     // An acyclic atom's rules read atoms of earlier components only.
@@ -207,7 +206,7 @@ fn wide_bodies(
         if let &[a] = scc.as_slice()
             && reads[a as usize] == 1
             && let Some(ri) = one_rule(a)
-            && gp.rules[ri].body.iter().all(|l| l.atom() != a)
+            && gp.rules()[ri].body.iter().all(|l| l.atom() != a)
         {
             view[a as usize] = true;
         }
@@ -226,7 +225,7 @@ fn wide_bodies(
     for scc in &deps.sccs {
         for &a in scc {
             if let Some(ri) = one_rule(a) {
-                width[a as usize] = gp.rules[ri].body.iter().map(|l| weight(&width, l)).sum();
+                width[a as usize] = gp.rules()[ri].body.iter().map(|l| weight(&width, l)).sum();
             }
         }
     }
@@ -236,23 +235,23 @@ fn wide_bodies(
     // Readers before the views they read: a view a wide body takes in is
     // not chained on its own.
     let mut taken = vec![false; n];
-    let mut flat: Vec<Option<Vec<GLit>>> = vec![None; gp.rules.len()];
+    let mut flat: Vec<Option<Vec<GLit>>> = vec![None; gp.rules().len()];
     for scc in deps.sccs.iter().rev() {
         for &h in scc {
             if taken[h as usize] {
                 continue;
             }
             for &ri in &deps.by_head[h as usize] {
-                if !wide(&gp.rules[ri]) {
+                if !wide(&gp.rules()[ri]) {
                     continue;
                 }
                 let mut body = Vec::new();
-                let mut stack = gp.rules[ri].body.clone();
+                let mut stack = gp.rules()[ri].body.clone();
                 while let Some(l) = stack.pop() {
                     if is_view(&l) {
                         taken[l.atom() as usize] = true;
                         let v = one_rule(l.atom()).expect("a view has one rule");
-                        stack.extend_from_slice(&gp.rules[v].body);
+                        stack.extend_from_slice(&gp.rules()[v].body);
                     } else {
                         body.push(l);
                     }
@@ -311,7 +310,7 @@ fn in_rule_order(gp: &GroundProgram, ranked: Option<&[u32]>) -> Vec<AtomId> {
     }
     let mut order = Vec::with_capacity(n);
     let mut f = 0;
-    for ri in 0..gp.rules.len() {
+    for ri in 0..gp.rules().len() {
         let r = nth_rule(gp, ranked, ri);
         while f < facts.len() && slot[f] <= ri {
             order.push(facts[f]);
@@ -335,7 +334,7 @@ fn in_rule_order(gp: &GroundProgram, ranked: Option<&[u32]>) -> Vec<AtomId> {
 fn rule_places(gp: &GroundProgram, ranked: Option<&[u32]>) -> (Vec<usize>, Vec<usize>) {
     let n = gp.num_atoms();
     let (mut first_read, mut last_rule) = (vec![usize::MAX; n], vec![usize::MAX; n]);
-    for ri in 0..gp.rules.len() {
+    for ri in 0..gp.rules().len() {
         let r = nth_rule(gp, ranked, ri);
         last_rule[r.head as usize] = ri;
         for l in &r.body {
@@ -350,7 +349,7 @@ fn rule_places(gp: &GroundProgram, ranked: Option<&[u32]>) -> (Vec<usize>, Vec<u
 
 /// Rule `i` of `gp` in the order of `ranked`, or of the program.
 fn nth_rule<'g>(gp: &'g GroundProgram, ranked: Option<&[u32]>, i: usize) -> &'g GroundRule {
-    &gp.rules[ranked.map_or(i, |r| r[i] as usize)]
+    &gp.rules()[ranked.map_or(i, |r| r[i] as usize)]
 }
 
 /// A boundary of an order that a cut may take: one after a derived atom,
@@ -380,9 +379,9 @@ pub(crate) fn window_profile(
 ) -> (Vec<AtomId>, Vec<u32>, Vec<Boundary>, Vec<u32>) {
     let depth = depths(gp);
     let level = window_levels(gp, &depth);
-    let mut ranked: Vec<u32> = (0..gp.rules.len() as u32).collect();
+    let mut ranked: Vec<u32> = (0..gp.rules().len() as u32).collect();
     ranked.sort_by_key(|&r| {
-        let h = gp.rules[r as usize].head as usize;
+        let h = gp.rules()[r as usize].head as usize;
         (level[h], depth[h])
     });
     let order = in_rule_order(gp, Some(&ranked));
@@ -415,7 +414,7 @@ fn window_levels(gp: &GroundProgram, depth: &[u32]) -> Vec<i64> {
     for a in atoms {
         level[a] = by_head[a]
             .iter()
-            .flat_map(|&r| gp.rules[r].body.iter().map(|l| level[l.atom() as usize]))
+            .flat_map(|&r| gp.rules()[r].body.iter().map(|l| level[l.atom() as usize]))
             .filter(|&l| l != i64::MAX)
             .max()
             .map_or(late[a], |l| l + 1);
@@ -435,7 +434,7 @@ fn late_levels(gp: &GroundProgram, depth: &[u32]) -> Vec<i64> {
     for a in atoms {
         level[a] = readers[a]
             .iter()
-            .map(|&r| level[gp.rules[r as usize].head as usize])
+            .map(|&r| level[gp.rules()[r as usize].head as usize])
             .filter(|&l| l != i64::MAX)
             .min()
             .map_or(i64::from(depth[a]), |l| l - 1);
@@ -456,7 +455,7 @@ fn profile(gp: &GroundProgram, order: &[AtomId]) -> (Vec<u32>, Vec<Boundary>, Ve
     // Each atom's last reader's position, and the rules at each position.
     let mut last = vec![0u32; gp.num_atoms()];
     let mut heads = vec![0usize; n];
-    for r in &gp.rules {
+    for r in gp.rules() {
         let p = at[r.head as usize];
         heads[p as usize] += 1;
         for l in &r.body {
@@ -588,7 +587,7 @@ mod tests {
             let gp = grounded(&chain_written(4, facts));
             let names: Vec<String> = positions(&gp, false)
                 .iter()
-                .map(|&a| gp.atoms[a as usize].to_string())
+                .map(|&a| gp.atoms()[a as usize].to_string())
                 .collect();
             assert_eq!(
                 names,
@@ -613,7 +612,7 @@ mod tests {
             let gp = grounded(&(src + "query(s3)."));
             positions(&gp, false)
                 .iter()
-                .map(|&a| gp.atoms[a as usize].to_string())
+                .map(|&a| gp.atoms()[a as usize].to_string())
                 .collect::<Vec<_>>()
         };
         assert_eq!(
@@ -692,11 +691,11 @@ mod tests {
         let values: Vec<String> = (1..=40).map(|i| format!("0.025::x({i})")).collect();
         let queries: String = (1..=40).map(|i| format!("query(x({i})).\n")).collect();
         let gp = grounded(&format!("{}.\n{queries}", values.join("; ")));
-        assert!(gp.rules.iter().any(|r| r.body.len() > WIDEST));
-        let rules = gp.rules.clone();
+        assert!(gp.rules().iter().any(|r| r.body.len() > WIDEST));
+        let rules = gp.rules().to_vec();
         let gp = chained(gp);
         assert_eq!(gp.stats.links, 0);
-        assert_eq!(gp.rules, rules);
+        assert_eq!(gp.rules(), rules);
         let facts: String = (1..=40).map(|i| format!("0.5::f{i}.\n")).collect();
         let reads: Vec<String> = (1..=40).map(|i| format!("f{i}")).collect();
         let gp = grounded(&format!("{facts}q :- {}.\nquery(q).\n", reads.join(", ")));
@@ -718,7 +717,7 @@ mod tests {
         }
         let gp = chained(grounded(&src));
         assert_eq!(gp.stats.links, 39);
-        let tails: Vec<&GroundRule> = gp.rules.iter().filter(|r| r.body.len() == 2).collect();
+        let tails: Vec<&GroundRule> = gp.rules().iter().filter(|r| r.body.len() == 2).collect();
         assert_eq!(tails.len(), 39 + 3);
     }
 }

@@ -149,8 +149,8 @@ impl<'a> Propagation<'a> {
         let left = sets.iter().map(|s| s.len() as u32).collect();
         Propagation {
             gp,
-            open: gp.rules.iter().map(|r| r.body.len() as u32).collect(),
-            killer: vec![u32::MAX; gp.rules.len()],
+            open: gp.rules().iter().map(|r| r.body.len() as u32).collect(),
+            killer: vec![u32::MAX; gp.rules().len()],
             live: by_head.iter().map(|rs| rs.len() as u32).collect(),
             by_head,
             readers,
@@ -224,7 +224,7 @@ impl<'a> Propagation<'a> {
             .filter(|&ri| self.killer[ri] == u32::MAX);
         let mut shared = std::mem::take(&mut self.shared);
         shared.clear();
-        for &l in &gp.rules[first].body {
+        for &l in &gp.rules()[first].body {
             if self.holds(l).is_none() && self.in_rules[node(l)] == 0 {
                 self.in_rules[node(l)] = 1;
                 shared.push(l);
@@ -235,7 +235,7 @@ impl<'a> Propagation<'a> {
             if shared.is_empty() {
                 break;
             }
-            for &l in &gp.rules[ri].body {
+            for &l in &gp.rules()[ri].body {
                 if self.in_rules[node(l)] == before {
                     self.in_rules[node(l)] = before + 1;
                 }
@@ -276,7 +276,7 @@ impl<'a> Propagation<'a> {
 
     /// The one open literal of rule `ri`, whose head is false, does not hold.
     fn last_literal_fails(&mut self, ri: usize) -> Result<(), Contradiction> {
-        match self.gp.rules[ri]
+        match self.gp.rules()[ri]
             .body
             .iter()
             .find(|&&l| self.holds(l).is_none())
@@ -293,13 +293,13 @@ impl<'a> Propagation<'a> {
     pub(super) fn propagate_evidence(&mut self, certain: &[bool]) -> Result<(), Contradiction> {
         let gp = self.gp;
         debug_assert_eq!(certain.len(), gp.num_atoms());
-        for r in &gp.rules {
+        for r in gp.rules() {
             if r.body.is_empty() {
                 self.assign(r.head, true)?;
             }
         }
         for (a, &sure) in certain.iter().enumerate() {
-            if gp.kinds[a] == AtomKind::Derived && self.by_head[a].is_empty() {
+            if gp.kinds()[a] == AtomKind::Derived && self.by_head[a].is_empty() {
                 self.assign(a as AtomId, false)?;
             }
             if sure {
@@ -320,7 +320,7 @@ impl<'a> Propagation<'a> {
             self.head += 1;
             let holds = self.val[a as usize] == Val::True;
             let set = self.set_of[a as usize];
-            let derived = self.gp.kinds[a as usize] == AtomKind::Derived;
+            let derived = self.gp.kinds()[a as usize] == AtomKind::Derived;
             // The counters first, and then what they leave: an atom's
             // counters change all at once, which `undo` takes back whole.
             self.fired.clear();
@@ -334,7 +334,7 @@ impl<'a> Propagation<'a> {
                     self.open[ri as usize] -= 1;
                 } else {
                     self.killer[ri as usize] = a;
-                    self.live[self.gp.rules[ri as usize].head as usize] -= 1;
+                    self.live[self.gp.rules()[ri as usize].head as usize] -= 1;
                 }
                 self.fired.push(ri);
             }
@@ -343,7 +343,7 @@ impl<'a> Propagation<'a> {
             }
             for i in 0..self.fired.len() {
                 let ri = self.fired[i] as usize;
-                let h = self.gp.rules[ri].head;
+                let h = self.gp.rules()[ri].head;
                 if self.killer[ri] == u32::MAX {
                     match (self.open[ri], self.val[h as usize]) {
                         (0, _) => self.assign(h, true)?,
@@ -434,7 +434,7 @@ impl<'a> Propagation<'a> {
                     if self.killer[ri] == a {
                         // A rule alive again may come before the place
                         // where the search for a first live rule starts.
-                        let h = self.gp.rules[ri].head as usize;
+                        let h = self.gp.rules()[ri].head as usize;
                         self.killer[ri] = u32::MAX;
                         self.live[h] += 1;
                         self.dead_before[h] = 0;
@@ -444,7 +444,7 @@ impl<'a> Propagation<'a> {
                 }
                 let set = self.set_of[a as usize];
                 if !holds
-                    && self.gp.kinds[a as usize] == AtomKind::Derived
+                    && self.gp.kinds()[a as usize] == AtomKind::Derived
                     && set != usize::MAX
                     && self.exhaustive[set]
                 {
@@ -479,7 +479,7 @@ impl<'a> Propagation<'a> {
             .filter(|&&ri| self.killer[ri] == u32::MAX)
             .min_by_key(|&&ri| self.open[ri])
             .expect("a live rule");
-        let l = *self.gp.rules[ri]
+        let l = *self.gp.rules()[ri]
             .body
             .iter()
             .find(|&&l| self.holds(l).is_none())
@@ -514,7 +514,7 @@ impl<'a> Propagation<'a> {
         if self.open[ri] != 1 {
             return None;
         }
-        let m = *self.gp.rules[ri]
+        let m = *self.gp.rules()[ri]
             .body
             .iter()
             .find(|&&m| self.holds(m).is_none())?;
@@ -566,7 +566,7 @@ impl<'a> Propagation<'a> {
         let ends: Vec<usize> = clauses.ends.iter().map(|&(_, end)| end).collect();
         let found = backbone::search(facts.len(), &lits, &ends).ok_or(Contradiction)?;
         let known = |p: &Self| {
-            p.gp.kinds
+            p.gp.kinds()
                 .iter()
                 .enumerate()
                 .filter(|&(a, k)| matches!(k, AtomKind::Fact(_)) && p.val[a] != Val::Unknown)
@@ -624,7 +624,7 @@ impl<'a> Propagation<'a> {
                 }
                 let start = nodes.len();
                 let mut on_facts = true;
-                for &l in self.gp.rules[ri]
+                for &l in self.gp.rules()[ri]
                     .body
                     .iter()
                     .filter(|&&l| self.holds(l).is_none())
@@ -729,7 +729,7 @@ impl<'a> Propagation<'a> {
     /// lookups are bounded by four per literal of the clauses all the same,
     /// which keeps the search linear in them.
     pub(super) fn gates(&self, clauses: &Clauses, equal: &[(AtomId, AtomId, bool)]) -> Vec<Gate> {
-        if !self.gp.kinds.contains(&AtomKind::Fact(Prob::HALF)) {
+        if !self.gp.kinds().contains(&AtomKind::Fact(Prob::HALF)) {
             return Vec::new();
         }
         let n = self.gp.num_atoms();
@@ -770,7 +770,7 @@ impl<'a> Propagation<'a> {
             start = end;
             for (i, &out) in clause.iter().enumerate() {
                 let g = (out / 2) as usize;
-                if self.gp.kinds[g] != AtomKind::Fact(Prob::HALF)
+                if self.gp.kinds()[g] != AtomKind::Fact(Prob::HALF)
                     || excluded[g]
                     || gate_of[g] != u32::MAX
                     || (degree[(out ^ 1) as usize] as usize) < clause.len() - 1
@@ -833,7 +833,7 @@ impl<'a> Propagation<'a> {
                 asked[q as usize] = true;
             }
         }
-        let mut owner = vec![u32::MAX; self.gp.rules.len()];
+        let mut owner = vec![u32::MAX; self.gp.rules().len()];
         let mut gate_of = vec![u32::MAX; self.gp.num_atoms()];
         for (k, gate) in gates.iter().enumerate() {
             gate_of[gate.fact as usize] = k as u32;
@@ -862,7 +862,7 @@ impl<'a> Propagation<'a> {
                 .iter()
                 .filter(|&&ri| live(ri) && owner[ri as usize] == k as u32)
             {
-                for l in &self.gp.rules[ri as usize].body {
+                for l in &self.gp.rules()[ri as usize].body {
                     let j = gate_of[l.atom() as usize];
                     if j != u32::MAX && kept[j as usize] {
                         kept[j as usize] = false;

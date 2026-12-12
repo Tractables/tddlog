@@ -77,8 +77,6 @@
 //! pass's steps run out, the group being written is taken back and no
 //! other is written.
 
-use std::sync::OnceLock;
-
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::program::Lists;
@@ -122,7 +120,7 @@ impl Work {
 /// values, as the module says; how many were.
 pub(super) fn bits_as_values(gp: &mut GroundProgram) -> usize {
     let n = gp.num_atoms();
-    let literals: usize = gp.rules.iter().map(|r| r.body.len() + 1).sum();
+    let literals: usize = gp.rules().iter().map(|r| r.body.len() + 1).sum();
     let mut work = Work {
         done: 0,
         limit: WORK_PER_LITERAL * literals + WORK_FLOOR,
@@ -137,7 +135,7 @@ pub(super) fn bits_as_values(gp: &mut GroundProgram) -> usize {
         (0..n)
             .map(|a| {
                 !named[a]
-                    && match gp.kinds[a] {
+                    && match gp.kinds()[a] {
                         AtomKind::Fact(p) => normal(p),
                         AtomKind::Derived => gate[a],
                     }
@@ -148,7 +146,7 @@ pub(super) fn bits_as_values(gp: &mut GroundProgram) -> usize {
     // taken for a gate, none is with the acyclic ones alone, which then
     // need not be found.
     let mut with_rules = vec![false; n];
-    for r in &gp.rules {
+    for r in gp.rules() {
         with_rules[r.head as usize] = true;
     }
     let mut any = Work {
@@ -345,9 +343,9 @@ fn co_read(
         // From the shortest body that reads `a`, what every other reads.
         let first = *rs
             .iter()
-            .min_by_key(|&&r| gp.rules[r as usize].body.len())
+            .min_by_key(|&&r| gp.rules()[r as usize].body.len())
             .expect("readers");
-        let body = &gp.rules[first as usize].body;
+        let body = &gp.rules()[first as usize].body;
         if !work.add(rs.len() + body.len()) {
             return None;
         }
@@ -383,7 +381,7 @@ fn co_read(
         // it to the others: it is a variable of its own.
         let n = distinct(rs);
         set.retain(|&x| {
-            !matches!(gp.kinds[x as usize], AtomKind::Fact(_))
+            !matches!(gp.kinds()[x as usize], AtomKind::Fact(_))
                 || distinct(&readers[x as usize]) != n
         });
         if set.is_empty() {
@@ -402,7 +400,7 @@ fn co_read(
             if k > 0 && rs[k - 1] == r {
                 continue;
             }
-            let body = &gp.rules[r as usize].body;
+            let body = &gp.rules()[r as usize].body;
             if !work.add(body.len()) {
                 return None;
             }
@@ -498,7 +496,7 @@ impl<'a> Units<'a> {
         // a variable of one bit.
         let mut declined = vec![false; n];
         loop {
-            if !work.add(4 * (n + gp.rules.len())) {
+            if !work.add(4 * (n + gp.rules().len())) {
                 return None;
             }
             let (owner, class) = classes(gp, readers, sccs, &rank, named, &candidates);
@@ -542,7 +540,7 @@ impl<'a> Units<'a> {
             }
             let of = |c: usize| &bits_of[start[c]..start[c + 1]];
             let mut random = vec![false; n];
-            for (&c, kind) in class.iter().zip(&gp.kinds) {
+            for (&c, kind) in class.iter().zip(gp.kinds()) {
                 let c = c as usize;
                 if !of(c).is_empty() && matches!(kind, AtomKind::Fact(_)) {
                     random[c] = true;
@@ -616,7 +614,7 @@ impl<'a> Units<'a> {
             let free = |y: usize| {
                 owner[y] == y as u32
                     && !named[y]
-                    && matches!(gp.kinds[y], AtomKind::Fact(p) if normal(p))
+                    && matches!(gp.kinds()[y], AtomKind::Fact(p) if normal(p))
             };
             let mut is_bit = vec![false; n];
             for i in bits.values() {
@@ -632,7 +630,7 @@ impl<'a> Units<'a> {
             for a in gates {
                 view[a as usize] = !is_bit[a as usize]
                     && by_head[a as usize].iter().all(|&ri| {
-                        gp.rules[ri].body.iter().all(|l| {
+                        gp.rules()[ri].body.iter().all(|l| {
                             let y = l.atom() as usize;
                             is_bit[y] || view[y] || (free(y) && !declined[a as usize])
                         })
@@ -660,7 +658,7 @@ impl<'a> Units<'a> {
     fn reads(&self, members: &[AtomId], written: &FxHashMap<AtomId, (usize, u32)>) -> bool {
         members.iter().any(|&a| {
             self.by_head[a as usize].iter().any(|&ri| {
-                self.gp.rules[ri].body.iter().any(|l| {
+                self.gp.rules()[ri].body.iter().any(|l| {
                     let y = l.atom();
                     written.contains_key(&y) || self.view[y as usize]
                 })
@@ -690,7 +688,7 @@ impl<'a> Units<'a> {
                 continue;
             };
             for &ri in &self.by_head[a] {
-                for l in &gp.rules[ri].body {
+                for l in &gp.rules()[ri].body {
                     let y = l.atom() as usize;
                     if self.is_bit[y] || self.view[y] {
                         let to = node(y).expect("a bit or a view");
@@ -718,7 +716,7 @@ impl<'a> Units<'a> {
         members.iter().any(|&a| {
             read.clear();
             self.by_head[a as usize].iter().any(|&ri| {
-                self.gp.rules[ri].body.iter().any(|&l| {
+                self.gp.rules()[ri].body.iter().any(|&l| {
                     if !bits.contains(&l.atom()) {
                         return false;
                     }
@@ -757,7 +755,7 @@ impl<'a> Units<'a> {
         let read_both_ways = |g: AtomId| {
             let read = |positive: bool| {
                 readers[g as usize].iter().any(|&ri| {
-                    gp.rules[ri as usize]
+                    gp.rules()[ri as usize]
                         .body
                         .iter()
                         .any(|l| l.atom() == g && l.is_positive() == positive)
@@ -778,7 +776,7 @@ impl<'a> Units<'a> {
             let mut next = 0;
             while next < part.len() {
                 for &ri in &self.by_head[part[next] as usize] {
-                    let body = &gp.rules[ri].body;
+                    let body = &gp.rules()[ri].body;
                     steps += body.len();
                     for l in body {
                         let y = l.atom();
@@ -798,11 +796,11 @@ impl<'a> Units<'a> {
                     !interface.contains(&a)
                         && readers[a as usize]
                             .iter()
-                            .all(|&ri| seen.contains(&gp.rules[ri as usize].head))
+                            .all(|&ri| seen.contains(&gp.rules()[ri as usize].head))
                 })
                 && part
                     .iter()
-                    .any(|&a| matches!(gp.kinds[a as usize], AtomKind::Fact(_)));
+                    .any(|&a| matches!(gp.kinds()[a as usize], AtomKind::Fact(_)));
             if !work.add(steps) {
                 return Vec::new();
             }
@@ -822,7 +820,7 @@ impl<'a> Units<'a> {
         let n = gp.num_atoms();
         let class = &self.class;
         let class_rules = Lists::new(n, || {
-            gp.rules
+            gp.rules()
                 .iter()
                 .enumerate()
                 .map(|(i, r)| (class[r.head as usize] as usize, i))
@@ -830,7 +828,7 @@ impl<'a> Units<'a> {
         let next = |v: usize, (rule, lit): &mut (usize, usize)| -> Option<usize> {
             let rules = &class_rules[v];
             while *rule < rules.len() {
-                let body = &gp.rules[rules[*rule]].body;
+                let body = &gp.rules()[rules[*rule]].body;
                 while *lit < body.len() {
                     let w = class[body[*lit].atom() as usize] as usize;
                     *lit += 1;
@@ -885,14 +883,14 @@ fn classes(
             return;
         }
         let held = !named[a as usize]
-            && match gp.kinds[a as usize] {
+            && match gp.kinds()[a as usize] {
                 AtomKind::Fact(p) => normal(p),
                 AtomKind::Derived => rank[a as usize] != NONE,
             };
         let mut o = NONE;
         if held {
             for &ri in &readers[a as usize] {
-                let h = owner[gp.rules[ri as usize].head as usize];
+                let h = owner[gp.rules()[ri as usize].head as usize];
                 if o == NONE {
                     o = h;
                 } else if o != h {
@@ -912,7 +910,7 @@ fn classes(
         own(a, &mut owner);
     }
     let mut parent: Vec<usize> = (0..n).collect();
-    for r in &gp.rules {
+    for r in gp.rules() {
         let o = owner[r.head as usize];
         for l in &r.body {
             let y = l.atom();
@@ -965,7 +963,7 @@ impl<'a> Reading<'a> {
             stack: Vec::new(),
             tested: Vec::new(),
             in_set: vec![0; n],
-            rule_seen: vec![0; gp.rules.len()],
+            rule_seen: vec![0; gp.rules().len()],
             found: vec![0; n],
             entered: vec![0; n],
             depends: vec![0; n],
@@ -996,7 +994,7 @@ impl<'a> Reading<'a> {
             .map(|&a| match self.rank[a as usize] {
                 NONE => readers[a as usize]
                     .iter()
-                    .map(|&ri| self.rank[gp.rules[ri as usize].head as usize])
+                    .map(|&ri| self.rank[gp.rules()[ri as usize].head as usize])
                     .min()
                     .unwrap_or(NONE),
                 place => place,
@@ -1016,7 +1014,7 @@ impl<'a> Reading<'a> {
                     continue;
                 }
                 self.rule_seen[ri as usize] = token;
-                let r = &gp.rules[ri as usize];
+                let r = &gp.rules()[ri as usize];
                 if class[r.head as usize] == c {
                     continue;
                 }
@@ -1072,7 +1070,7 @@ impl<'a> Reading<'a> {
                     // A gate: its body's atoms first, then itself.
                     self.entered[x] = token;
                     for &ri in &by_head[x] {
-                        let body = &gp.rules[ri].body;
+                        let body = &gp.rules()[ri].body;
                         if !work.add(body.len() + 1) {
                             return None;
                         }
@@ -1086,7 +1084,7 @@ impl<'a> Reading<'a> {
                 } else {
                     self.depends[x] = by_head[x]
                         .iter()
-                        .flat_map(|&ri| &gp.rules[ri].body)
+                        .flat_map(|&ri| &gp.rules()[ri].body)
                         .fold(0, |mask, l| mask | self.depends[l.atom() as usize]);
                 }
                 self.found[x] = token;
@@ -1211,8 +1209,8 @@ impl Cone {
         while let Some(a) = stack.pop() {
             self.atoms.push(a);
             for &ri in &by_head[a as usize] {
-                self.literals += gp.rules[ri].body.len() + 1;
-                for l in &gp.rules[ri].body {
+                self.literals += gp.rules()[ri].body.len() + 1;
+                for l in &gp.rules()[ri].body {
                     let y = l.atom();
                     if self.stamp[y as usize] == current {
                         continue;
@@ -1238,7 +1236,7 @@ impl Cone {
         }
         self.weights.clear();
         for &f in &self.facts {
-            match gp.kinds[f as usize] {
+            match gp.kinds()[f as usize] {
                 AtomKind::Fact(p) if normal(p) => self.weights.push(p),
                 _ => return false,
             }
@@ -1268,7 +1266,7 @@ impl Cone {
             for &ri in &by_head[a as usize] {
                 rules.push(Rule {
                     head: k as u32,
-                    body: gp.rules[ri]
+                    body: gp.rules()[ri]
                         .body
                         .iter()
                         .map(|l| Lit {
@@ -1686,7 +1684,7 @@ impl Written {
             .collect();
         codes.sort_unstable();
         codes.dedup();
-        let base = &gp.atoms[interface[0] as usize];
+        let base = &gp.atoms()[interface[0] as usize];
         let values: Vec<AtomId> = codes
             .iter()
             .map(|&c| self.atom(base, "value", c as usize, AtomKind::Derived))
@@ -1722,7 +1720,7 @@ impl Written {
                 }
             }
             self.bit_of.insert(i, (w, bit as u32));
-            if matches!(gp.kinds[i as usize], AtomKind::Fact(_)) {
+            if matches!(gp.kinds()[i as usize], AtomKind::Fact(_)) {
                 self.facts.push(i);
             }
         }
@@ -1742,7 +1740,7 @@ impl Written {
         for &a in &self.replaced {
             replaced[a as usize] = true;
         }
-        let old = std::mem::take(&mut gp.rules);
+        let old = std::mem::take(gp.rules_mut());
         let mut rules = Vec::with_capacity(old.len() + self.rules.len());
         for mut r in old {
             if replaced[r.head as usize] {
@@ -1760,13 +1758,13 @@ impl Written {
             rules.push(r);
         }
         rules.extend(self.rules);
-        gp.rules = rules;
+        *gp.rules_mut() = rules;
         for &f in &self.facts {
-            gp.kinds[f as usize] = AtomKind::Derived;
+            gp.kinds_mut()[f as usize] = AtomKind::Derived;
         }
-        gp.atoms.extend(self.atoms);
-        gp.kinds.extend(self.kinds);
-        gp.structure = OnceLock::new();
+        for (atom, kind) in self.atoms.into_iter().zip(self.kinds) {
+            gp.push_atom(atom, kind);
+        }
         self.values.len()
     }
 }

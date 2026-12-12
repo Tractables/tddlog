@@ -112,7 +112,7 @@ pub(super) fn unfold(gp: &mut GroundProgram, structure: &Structure) -> usize {
     // every reader of an atom comes before it.
     let mut by_context: FxHashMap<AtomId, Option<FxHashMap<Vec<GLit>, usize>>> =
         FxHashMap::default();
-    let mut dropped = vec![false; gp.rules.len()];
+    let mut dropped = vec![false; gp.rules().len()];
     let mut count = 0;
     let mut rest: Vec<GLit> = Vec::new();
     let mut negated: Vec<(usize, usize)> = Vec::new();
@@ -123,7 +123,7 @@ pub(super) fn unfold(gp: &mut GroundProgram, structure: &Structure) -> usize {
                 // read the atoms of its table before it, as written, and
                 // their contexts are those of the rule once the later ones
                 // are unfolded.
-                let body = &gp.rules[ri].body;
+                let body = &gp.rules()[ri].body;
                 negated.clear();
                 negated.extend(
                     body.iter()
@@ -142,7 +142,7 @@ pub(super) fn unfold(gp: &mut GroundProgram, structure: &Structure) -> usize {
                     let rules = by_context.entry(a).or_insert_with(|| {
                         let rules: Vec<(Vec<GLit>, usize)> = by_head[a as usize]
                             .iter()
-                            .map(|&rj| (context(&gp.rules[rj].body), rj))
+                            .map(|&rj| (context(&gp.rules()[rj].body), rj))
                             .collect();
                         let pairwise = rules
                             .iter()
@@ -152,8 +152,8 @@ pub(super) fn unfold(gp: &mut GroundProgram, structure: &Structure) -> usize {
                     });
                     let rules = rules.as_ref()?;
                     let unfolded = match rules.get(&context(&rest)) {
-                        Some(&rj) if !clash(&gp.rules[rj].body, &rest) => {
-                            let mut extra = gp.rules[rj]
+                        Some(&rj) if !clash(&gp.rules()[rj].body, &rest) => {
+                            let mut extra = gp.rules()[rj]
                                 .body
                                 .iter()
                                 .filter(|m| rest.binary_search(m).is_err());
@@ -164,7 +164,7 @@ pub(super) fn unfold(gp: &mut GroundProgram, structure: &Structure) -> usize {
                             }
                         }
                         Some(_) => Unfolded::True,
-                        None if rules.values().all(|&rj| clash(&gp.rules[rj].body, &rest)) => {
+                        None if rules.values().all(|&rj| clash(&gp.rules()[rj].body, &rest)) => {
                             Unfolded::True
                         }
                         None => return None,
@@ -173,7 +173,7 @@ pub(super) fn unfold(gp: &mut GroundProgram, structure: &Structure) -> usize {
                 });
                 let Some((k, unfolded)) = step else { break };
                 count += 1;
-                let body = &mut gp.rules[ri].body;
+                let body = &mut gp.rules_mut()[ri].body;
                 match unfolded {
                     Unfolded::Literal(m) if !body.contains(&m) => body[k] = m,
                     Unfolded::Literal(_) | Unfolded::True => {
@@ -189,7 +189,7 @@ pub(super) fn unfold(gp: &mut GroundProgram, structure: &Structure) -> usize {
     }
     if count > 0 {
         let mut i = 0;
-        gp.rules.retain(|_| (!dropped[i], i += 1).0);
+        gp.retain_rules(|_| (!dropped[i], i += 1).0);
     }
     count + alias_value_facts(gp, &excluded)
 }
@@ -199,7 +199,7 @@ pub(super) fn unfold(gp: &mut GroundProgram, structure: &Structure) -> usize {
 fn earlier_sibling(gp: &GroundProgram, position: &[usize], head: AtomId, l: GLit) -> bool {
     !l.is_positive()
         && position[l.atom() as usize] < position[head as usize]
-        && gp.atoms[l.atom() as usize].signature() == gp.atoms[head as usize].signature()
+        && gp.atoms()[l.atom() as usize].signature() == gp.atoms()[head as usize].signature()
 }
 
 fn has_unfold_candidates(gp: &GroundProgram, position: &[usize]) -> bool {
@@ -208,9 +208,9 @@ fn has_unfold_candidates(gp: &GroundProgram, position: &[usize]) -> bool {
     let sibling_fact = |head: AtomId, l: GLit| {
         !l.is_positive()
             && gp.is_fact(l.atom())
-            && gp.atoms[l.atom() as usize].signature() == gp.atoms[head as usize].signature()
+            && gp.atoms()[l.atom() as usize].signature() == gp.atoms()[head as usize].signature()
     };
-    gp.rules.iter().any(|r| {
+    gp.rules().iter().any(|r| {
         r.body
             .iter()
             .any(|&l| earlier_sibling(gp, position, r.head, l) || sibling_fact(r.head, l))
@@ -231,7 +231,7 @@ fn exclusivity_and_once(
     // The facts one rule alone reads, which no query or evidence names: a
     // row's switches, left out of the contexts.
     let mut readers = vec![0u8; n];
-    for l in gp.rules.iter().flat_map(|r| &r.body) {
+    for l in gp.rules().iter().flat_map(|r| &r.body) {
         let c = &mut readers[l.atom() as usize];
         *c = (*c + 1).min(2);
     }
@@ -250,14 +250,14 @@ fn exclusivity_and_once(
         };
         common.clear();
         common.extend(
-            gp.rules[first]
+            gp.rules()[first]
                 .body
                 .iter()
                 .filter(|l| !l.is_positive())
                 .map(|l| l.atom()),
         );
         for &ri in others {
-            common.retain(|&x| gp.rules[ri].body.contains(&GLit::Neg(x)));
+            common.retain(|&x| gp.rules()[ri].body.contains(&GLit::Neg(x)));
         }
         common.sort_unstable();
         common.dedup();
@@ -275,11 +275,11 @@ fn alias_value_facts(gp: &mut GroundProgram, excluded: &Lists<AtomId>) -> usize 
     for (h, facts) in excluded.iter().enumerate() {
         for &f in facts {
             value[f as usize] |=
-                gp.is_fact(f) && gp.atoms[f as usize].signature() == gp.atoms[h].signature();
+                gp.is_fact(f) && gp.atoms()[f as usize].signature() == gp.atoms()[h].signature();
         }
     }
     let mut read = vec![false; n];
-    for l in gp.rules.iter().flat_map(|r| &r.body) {
+    for l in gp.rules().iter().flat_map(|r| &r.body) {
         if l.is_positive() && value[l.atom() as usize] {
             read[l.atom() as usize] = true;
         }
@@ -288,14 +288,13 @@ fn alias_value_facts(gp: &mut GroundProgram, excluded: &Lists<AtomId>) -> usize 
     let mut count = 0;
     for f in 0..n {
         if read[f] {
-            alias[f] = gp.atoms.len() as AtomId;
-            gp.atoms.push(named_after(&gp.atoms[f], "$value"));
-            gp.kinds.push(AtomKind::Derived);
+            alias[f] = gp.atoms().len() as AtomId;
+            gp.push_atom(named_after(&gp.atoms()[f], "$value"), AtomKind::Derived);
             count += 1;
         }
     }
     if count > 0 {
-        for l in gp.rules.iter_mut().flat_map(|r| &mut r.body) {
+        for l in gp.rules_mut().iter_mut().flat_map(|r| &mut r.body) {
             if let GLit::Pos(f) = *l
                 && alias[f as usize] != AtomId::MAX
             {
@@ -304,7 +303,7 @@ fn alias_value_facts(gp: &mut GroundProgram, excluded: &Lists<AtomId>) -> usize 
         }
         for (f, &a) in alias.iter().enumerate() {
             if a != AtomId::MAX {
-                gp.rules
+                gp.rules_mut()
                     .push(GroundRule::new(a, vec![GLit::Pos(f as AtomId)]));
             }
         }

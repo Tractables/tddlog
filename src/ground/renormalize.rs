@@ -168,7 +168,7 @@ impl<'a> Owners<'a> {
         // of it reads a fact not named, and one of its own facts (below).
         // A row can change only in a table with a false head and one not
         // false.
-        for r in &gp.rules {
+        for r in gp.rules() {
             let head = if o.false_head(r.head) {
                 FALSE
             } else if val[r.head as usize] == Val::True {
@@ -193,7 +193,7 @@ impl<'a> Owners<'a> {
         // whose rules reads one of its own facts has no such row. First the
         // tables none of whose rules reads a fact not named, before the
         // facts' readers are known.
-        for r in &gp.rules {
+        for r in gp.rules() {
             let e = &mut o.kinds[tables.of(r.head)];
             if may(e)
                 && !e[READS_FACT]
@@ -208,7 +208,7 @@ impl<'a> Owners<'a> {
             return None;
         }
         o.reader = vec![NONE; n];
-        for r in &gp.rules {
+        for r in gp.rules() {
             let t = tables.of(r.head);
             for l in &r.body {
                 let x = &mut o.reader[l.atom() as usize];
@@ -219,7 +219,7 @@ impl<'a> Owners<'a> {
         // One whose heads not false are true changes only where its
         // contexts exclude each other and read no set in binary (below):
         // each literal of a context positive, of a set not read in binary.
-        for r in &gp.rules {
+        for r in gp.rules() {
             let t = tables.of(r.head);
             let e = o.kinds[t];
             if !may(&e) || !e[READS_FACT] {
@@ -246,7 +246,7 @@ impl<'a> Owners<'a> {
 
     /// Whether `h` is a derived atom the conditioning made false.
     fn false_head(&self, h: AtomId) -> bool {
-        self.gp.kinds[h as usize] == AtomKind::Derived && self.val[h as usize] == Val::False
+        self.gp.kinds()[h as usize] == AtomKind::Derived && self.val[h as usize] == Val::False
     }
 
     /// Whether `a` is one of table `t`'s own facts: a fact not named that
@@ -268,7 +268,7 @@ impl<'a> Owners<'a> {
 
     /// The weight of `l`, a literal of an own fact.
     fn weight_of(&self, l: GLit) -> Prob {
-        match self.gp.kinds[l.atom() as usize] {
+        match self.gp.kinds()[l.atom() as usize] {
             AtomKind::Fact(p) => p.literal(l.is_positive()),
             AtomKind::Derived => unreachable!("an own fact"),
         }
@@ -280,7 +280,7 @@ impl<'a> Owners<'a> {
         let mut rows: Vec<Row> = Vec::new();
         let mut row_of: FxHashMap<(usize, Vec<GLit>), usize> = FxHashMap::default();
         let mut table_rows: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
-        for (ri, r) in self.gp.rules.iter().enumerate() {
+        for (ri, r) in self.gp.rules().iter().enumerate() {
             let t = self.tables.of(r.head);
             if !self.live(t) {
                 continue;
@@ -343,7 +343,7 @@ impl<'a> Owners<'a> {
         for (&t, ids) in table_rows {
             for &id in ids {
                 for &ri in &rows[id].rules {
-                    for l in &self.gp.rules[ri].body {
+                    for l in &self.gp.rules()[ri].body {
                         if self.own(l.atom(), t) {
                             let e = row_of_fact.entry(l.atom()).or_insert(id);
                             if *e != id {
@@ -371,7 +371,7 @@ impl<'a> Owners<'a> {
     ) -> Option<Weighed> {
         // The chains, their weights and heads.
         let chain = |ri: usize| -> Vec<GLit> {
-            let mut c: Vec<GLit> = self.gp.rules[ri]
+            let mut c: Vec<GLit> = self.gp.rules()[ri]
                 .body
                 .iter()
                 .copied()
@@ -397,7 +397,7 @@ impl<'a> Owners<'a> {
         let mut heads: Vec<(AtomId, f64)> = Vec::new();
         for (k, &ri) in row.rules.iter().enumerate() {
             let theta = Prob::cube(chains[k].iter().map(|&l| self.weight_of(l))).p;
-            let h = self.gp.rules[ri].head;
+            let h = self.gp.rules()[ri].head;
             match heads.iter_mut().find(|(x, _)| *x == h) {
                 Some((_, w)) => *w += theta,
                 None => heads.push((h, theta)),
@@ -483,7 +483,7 @@ impl Rewrite {
             n: gp.num_atoms(),
             new_atoms: Vec::new(),
             emitted: FxHashMap::default(),
-            dropped: vec![false; gp.rules.len()],
+            dropped: vec![false; gp.rules().len()],
             evidence: Vec::new(),
             factor: Count::ONE,
             renormalized: 0,
@@ -690,13 +690,12 @@ impl Rewrite {
             return (0, Count::ONE);
         }
         for (atom, kind) in new_atoms {
-            gp.atoms.push(atom);
-            gp.kinds.push(kind);
+            gp.push_atom(atom, kind);
         }
-        gp.splice_rules(emitted, &dropped);
+        gp.replace_rules(&dropped, emitted, []);
         for bad in evidence {
             gp.evidence
-                .push((gp.atoms[bad as usize].clone(), Some(bad), false));
+                .push((gp.atoms()[bad as usize].clone(), Some(bad), false));
         }
         (renormalized, factor)
     }

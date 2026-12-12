@@ -149,7 +149,7 @@ pub(super) fn table_splits(
         .unwrap_or(0);
     let mut slot = vec![usize::MAX; num_units];
     let mut from: Vec<usize> = vec![0];
-    for r in &gp.rules {
+    for r in gp.rules() {
         let u = unit_of[r.head as usize];
         if u != usize::MAX {
             if slot[u] == usize::MAX {
@@ -164,7 +164,7 @@ pub(super) fn table_splits(
     }
     let mut next = from.clone();
     let mut unit_rules = vec![0; from[from.len() - 1]];
-    for (ri, r) in gp.rules.iter().enumerate() {
+    for (ri, r) in gp.rules().iter().enumerate() {
         let u = unit_of[r.head as usize];
         if u != usize::MAX {
             unit_rules[next[slot[u]]] = ri;
@@ -176,11 +176,11 @@ pub(super) fn table_splits(
     // whether it reads each through a copy.
     let mut reads = Reads {
         all: Vec::new(),
-        from: Vec::with_capacity(gp.rules.len() + 1),
+        from: Vec::with_capacity(gp.rules().len() + 1),
     };
     reads.from.push(0);
     let mut read: Vec<(usize, AtomId, bool)> = Vec::new();
-    for r in &gp.rules {
+    for r in gp.rules() {
         let u = unit_of[r.head as usize];
         read.clear();
         read.extend(
@@ -208,20 +208,20 @@ pub(super) fn table_splits(
         set: vec![usize::MAX],
         value: vec![AtomId::MAX],
         own_value: vec![false],
-        of_rule: vec![WHOLE; gp.rules.len()],
+        of_rule: vec![WHOLE; gp.rules().len()],
     };
     let mut distinct = Distinct {
-        stamp: vec![0; gp.atoms.len()],
-        index: vec![0; gp.atoms.len()],
+        stamp: vec![0; gp.atoms().len()],
+        index: vec![0; gp.atoms().len()],
         now: 0,
     };
     let mut index = RowIndex {
-        row_of: vec![u32::MAX; gp.rules.len()],
+        row_of: vec![u32::MAX; gp.rules().len()],
         ..RowIndex::default()
     };
     for k in 0..from.len() - 1 {
         let rules = &unit_rules[from[k]..from[k + 1]];
-        let mut heads: Vec<AtomId> = rules.iter().map(|&ri| gp.rules[ri].head).collect();
+        let mut heads: Vec<AtomId> = rules.iter().map(|&ri| gp.rules()[ri].head).collect();
         heads.sort_unstable();
         heads.dedup();
         // The tables of the unit that something outside it reads, by an
@@ -264,7 +264,7 @@ pub(super) fn table_splits(
             wide_and_shared: &wide_and_shared,
             switch_free: rules
                 .iter()
-                .all(|&ri| gp.rules[ri].body.iter().all(|l| !gp.is_fact(l.atom()))),
+                .all(|&ri| gp.rules()[ri].body.iter().all(|l| !gp.is_fact(l.atom()))),
             rules,
             indexed: false,
             index: &mut index,
@@ -288,7 +288,7 @@ fn wide_and_shared(
 ) -> Vec<bool> {
     let mut first_reader = vec![usize::MAX; exclusive.len()];
     let mut shared = vec![false; exclusive.len()];
-    for (ri, r) in gp.rules.iter().enumerate() {
+    for (ri, r) in gp.rules().iter().enumerate() {
         let u = unit_of[r.head as usize];
         for &(s, _, copied) in &reads[ri] {
             if s == usize::MAX || !copied || exclusive[s].len() < BITS_FROM {
@@ -458,7 +458,7 @@ impl Unit<'_> {
         for k in 0..index.first.len() - start {
             self.distinct.start();
             for &ri in &by_row[from..at[k]] {
-                for l in &gp.rules[ri].body {
+                for l in &gp.rules()[ri].body {
                     let f = l.atom();
                     if gp.is_fact(f) && self.distinct.first(f) {
                         index.facts.push(f);
@@ -476,7 +476,7 @@ impl Unit<'_> {
         let mut value_of: FxHashMap<AtomId, AtomId> = FxHashMap::default();
         values.iter().any(|(a, rules)| {
             rules.iter().any(|&ri| {
-                self.gp.rules[ri]
+                self.gp.rules()[ri]
                     .body
                     .iter()
                     .map(|l| l.atom())

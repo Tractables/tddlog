@@ -157,7 +157,10 @@ impl Trace {
                 .as_ref()
                 .and_then(|t| t.variables.get(v.0 as usize - 1))
                 .filter(|&&a| a != AtomId::MAX)
-                .map_or_else(|| format!("v{}", v.0), |&a| g.atoms[a as usize].to_string())
+                .map_or_else(
+                    || format!("v{}", v.0),
+                    |&a| g.atoms()[a as usize].to_string(),
+                )
         };
         self.stages.push(format!(
             "{{\"stage\":\"layout\",\"part\":{part},\"kind\":{},\"strategy\":{},\"attempts\":{},\"seconds\":{},\"discardedSeconds\":{},\"notes\":{},\"vtree\":{}}}",
@@ -333,7 +336,7 @@ fn sizes_json(g: &GroundProgram) -> String {
         g.num_atoms(),
         g.num_facts(),
         g.num_derived(),
-        g.rules.len(),
+        g.rules().len(),
         g.num_queries(),
         g.evidence.len()
     )
@@ -359,7 +362,7 @@ fn components_json(g: &GroundProgram, deps: &deps::Deps) -> String {
 fn compile_json(part: usize, run: &Run) -> String {
     let g = &*run.ground;
     let s = &run.stats;
-    let name = |a: AtomId| string(&g.atoms[a as usize].to_string());
+    let name = |a: AtomId| string(&g.atoms()[a as usize].to_string());
     let mut out = format!(
         "{{\"stage\":\"compile\",\"part\":{part},\"formulation\":{},\"projection\":{},\"components\":[",
         string(&run.kind.formulation().to_string()),

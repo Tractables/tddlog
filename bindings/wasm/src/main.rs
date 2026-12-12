@@ -275,7 +275,7 @@ fn ground_json(g: &tddlog::GroundProgram) -> String {
         g.num_atoms(),
         g.num_facts(),
         g.num_derived(),
-        g.rules.len()
+        g.rules().len()
     )
 }
 

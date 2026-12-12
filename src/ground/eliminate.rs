@@ -67,7 +67,6 @@
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
-use std::sync::OnceLock;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -96,7 +95,10 @@ fn linear(gp: &GroundProgram, by_head: &RulesByHead, scc: &[AtomId]) -> bool {
     deps::is_cyclic(gp, by_head, scc)
         && scc.iter().all(|&h| {
             by_head[h as usize].iter().all(|&ri| {
-                let mut reads = gp.rules[ri].body.iter().filter(|l| scc.contains(&l.atom()));
+                let mut reads = gp.rules()[ri]
+                    .body
+                    .iter()
+                    .filter(|l| scc.contains(&l.atom()));
                 match (reads.next(), reads.next()) {
                     (None, _) => true,
                     (Some(l), None) => l.is_positive(),
@@ -129,7 +131,7 @@ pub(crate) fn linear_recursion(gp: &mut GroundProgram) -> usize {
         }
     }
     let mut needed = vec![false; gp.num_atoms()];
-    for r in &gp.rules {
+    for r in gp.rules() {
         for l in &r.body {
             if component[l.atom() as usize] != component[r.head as usize] {
                 needed[l.atom() as usize] = true;
@@ -139,7 +141,7 @@ pub(crate) fn linear_recursion(gp: &mut GroundProgram) -> usize {
     for a in gp.named_atoms() {
         needed[a as usize] = true;
     }
-    let mut dropped = vec![false; gp.rules.len()];
+    let mut dropped = vec![false; gp.rules().len()];
     let mut out = Out {
         gp,
         emitted: Vec::new(),
@@ -156,18 +158,10 @@ pub(crate) fn linear_recursion(gp: &mut GroundProgram) -> usize {
         return 0;
     }
     let Out { gp, emitted, .. } = out;
-    let old = std::mem::take(&mut gp.rules);
-    gp.rules = old
-        .into_iter()
-        .zip(&dropped)
-        .filter(|(_, d)| !**d)
-        .map(|(r, _)| r)
-        .chain(emitted)
-        .collect();
-    gp.structure = OnceLock::new();
+    gp.replace_rules(&dropped, FxHashMap::default(), emitted);
     simplify::restrict_to_relevant(gp);
     let order = by_rounds(gp);
-    simplify::renumber(gp, &order);
+    gp.renumber(&order);
     rewritten
 }
 
@@ -179,8 +173,8 @@ pub(crate) fn linear_recursion(gp: &mut GroundProgram) -> usize {
 fn by_rounds(gp: &GroundProgram) -> Vec<AtomId> {
     let n = gp.num_atoms();
     let mut readers: Vec<Vec<usize>> = vec![Vec::new(); n];
-    let mut waiting: Vec<usize> = Vec::with_capacity(gp.rules.len());
-    for (ri, r) in gp.rules.iter().enumerate() {
+    let mut waiting: Vec<usize> = Vec::with_capacity(gp.rules().len());
+    for (ri, r) in gp.rules().iter().enumerate() {
         let mut body: Vec<AtomId> = r.body.iter().map(|l| l.atom()).collect();
         body.sort_unstable();
         body.dedup();
@@ -192,10 +186,10 @@ fn by_rounds(gp: &GroundProgram) -> Vec<AtomId> {
     let mut placed = vec![false; n];
     let mut order: Vec<AtomId> = Vec::with_capacity(n);
     let mut round: Vec<AtomId> = (0..n as AtomId)
-        .filter(|&a| gp.kinds[a as usize] != AtomKind::Derived)
+        .filter(|&a| gp.kinds()[a as usize] != AtomKind::Derived)
         .collect();
     round.extend(
-        gp.rules
+        gp.rules()
             .iter()
             .enumerate()
             .filter(|(ri, _)| waiting[*ri] == 0)
@@ -213,8 +207,8 @@ fn by_rounds(gp: &GroundProgram) -> Vec<AtomId> {
         for &a in &round {
             for &ri in &readers[a as usize] {
                 waiting[ri] -= 1;
-                if waiting[ri] == 0 && !placed[gp.rules[ri].head as usize] {
-                    next.push(gp.rules[ri].head);
+                if waiting[ri] == 0 && !placed[gp.rules()[ri].head as usize] {
+                    next.push(gp.rules()[ri].head);
                 }
             }
         }
@@ -242,10 +236,10 @@ impl Out<'_> {
         if label.len() == 1 {
             return label[0].clone();
         }
-        let a = self.gp.atoms.len() as AtomId;
+        let a = self.gp.atoms().len() as AtomId;
         let args = vec![from.clone(), to.clone(), Term::Int(step as i64)];
-        self.gp.atoms.push(Atom::new(self.name.clone(), args));
-        self.gp.kinds.push(AtomKind::Derived);
+        self.gp
+            .push_atom(Atom::new(self.name.clone(), args), AtomKind::Derived);
         for body in label.drain(..) {
             self.emitted.push(GroundRule::new(a, body));
         }
@@ -295,7 +289,7 @@ fn eliminate(
     let mut labels: Vec<FxHashMap<usize, Label>> = vec![FxHashMap::default(); n + 1];
     for (h, &head) in scc.iter().enumerate() {
         for &ri in &by_head[head as usize] {
-            let body = &out.gp.rules[ri].body;
+            let body = &out.gp.rules()[ri].body;
             match body.iter().position(|l| local.contains_key(&l.atom())) {
                 Some(at) => {
                     let b = local[&body[at].atom()];
@@ -324,7 +318,7 @@ fn eliminate(
         }
     }
     // The nodes as the terms that name the labels, the source as `true`.
-    let atoms = &out.gp.atoms;
+    let atoms = &out.gp.atoms();
     let terms: Vec<Term> = scc
         .iter()
         .map(|&a| atoms[a as usize].as_term())
@@ -579,14 +573,14 @@ mod tests {
         let edges: Vec<(AtomId, i64, i64)> = gp
             .facts()
             .map(|(a, _)| {
-                let args = &gp.atoms[a as usize].args;
+                let args = &gp.atoms()[a as usize].args;
                 (a, int(&args[0]), int(&args[1]))
             })
             .collect();
         let labels: Vec<(AtomId, Option<i64>, i64, usize)> = (0..gp.num_atoms())
-            .filter(|&a| &*gp.atoms[a].name == LABEL_NAME)
+            .filter(|&a| &*gp.atoms()[a].name == LABEL_NAME)
             .map(|a| {
-                let [from, to, k] = &gp.atoms[a].args[..] else {
+                let [from, to, k] = &gp.atoms()[a].args[..] else {
                     panic!("three arguments")
                 };
                 let from = (*from != Term::Const("true".into())).then(|| node(from));
@@ -594,7 +588,7 @@ mod tests {
             })
             .collect();
         assert!(labels.len() > 1, "{gp}");
-        assert!(gp.rules.iter().all(|r| !r.pairs));
+        assert!(gp.rules().iter().all(|r| !r.pairs));
         for world in 0..1u32 << edges.len() {
             let mut holds = vec![false; gp.num_atoms()];
             for (i, &(a, ..)) in edges.iter().enumerate() {
@@ -604,7 +598,7 @@ mod tests {
             let mut changed = true;
             while changed {
                 changed = false;
-                for r in &gp.rules {
+                for r in gp.rules() {
                     if !holds[r.head as usize] && r.body.iter().all(|l| holds[l.atom() as usize]) {
                         holds[r.head as usize] = true;
                         changed = true;
@@ -629,9 +623,10 @@ mod tests {
                     }
                 }
                 assert_eq!(
-                    holds[a as usize], path,
+                    holds[a as usize],
+                    path,
                     "{} in world {world:b}",
-                    gp.atoms[a as usize]
+                    gp.atoms()[a as usize]
                 );
             }
         }

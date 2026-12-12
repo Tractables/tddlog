@@ -32,7 +32,7 @@ fn predicate_exclusivity(
     for &a in sccs.iter().flatten() {
         let next = predicates.len();
         let id = *predicates
-            .entry(gp.atoms[a as usize].signature())
+            .entry(gp.atoms()[a as usize].signature())
             .or_insert(next);
         if id == atoms_of.len() {
             atoms_of.push(0);
@@ -42,7 +42,7 @@ fn predicate_exclusivity(
     }
     // How many rules read each literal, 2 standing for two or more.
     let mut readers = vec![0u8; 2 * n];
-    for l in gp.rules.iter().flat_map(|r| &r.body) {
+    for l in gp.rules().iter().flat_map(|r| &r.body) {
         let idx = lit_index(l);
         readers[idx] = (readers[idx] + 1).min(2);
     }
@@ -243,12 +243,12 @@ impl SetFinder {
         // Each rule is stored once at most, with at most its body's literals as
         // the atoms it reads, so the store is sized once rather than grown.
         let mut store = RowStore::default();
-        store.rules.reserve_exact(gp.rules.len());
-        store.run_ends.reserve_exact(gp.rules.len());
-        store.key_hashes.reserve_exact(gp.rules.len());
+        store.rules.reserve_exact(gp.rules().len());
+        store.run_ends.reserve_exact(gp.rules().len());
+        store.key_hashes.reserve_exact(gp.rules().len());
         store
             .selectors
-            .reserve_exact(gp.rules.iter().map(|r| r.body.len()).sum());
+            .reserve_exact(gp.rules().iter().map(|r| r.body.len()).sum());
         Self {
             sets: Chains::default(),
             set_of: vec![usize::MAX; n],
@@ -260,7 +260,7 @@ impl SetFinder {
             sigs_of_set: Chains::default(),
             run_heads: FxHashMap::default(),
             run_chain: Vec::new(),
-            body_ids: Bodies::with_capacity(gp.rules.len()),
+            body_ids: Bodies::with_capacity(gp.rules().len()),
             marks: Marks::new(n),
             scratch: AtomScratch {
                 read_mark: vec![0usize; n],
@@ -311,7 +311,7 @@ impl SetFinder {
         scratch.read_sets.clear();
         for l in by_head[a as usize]
             .iter()
-            .flat_map(|&ri| gp.rules[ri].body.iter())
+            .flat_map(|&ri| gp.rules()[ri].body.iter())
         {
             let i = self.set_of[l.atom() as usize];
             if i != usize::MAX && scratch.read_mark[i] != stamp {
@@ -352,11 +352,11 @@ impl SetFinder {
         for (k, &ri) in by_head[a as usize].iter().enumerate() {
             // The rule's body sorted and distinct, as nearly every body
             // is already, copied only where it is not.
-            let body: &[GLit] = if gp.rules[ri].body.is_sorted_by(|x, y| x < y) {
-                &gp.rules[ri].body
+            let body: &[GLit] = if gp.rules()[ri].body.is_sorted_by(|x, y| x < y) {
+                &gp.rules()[ri].body
             } else {
                 scratch.sorted.clear();
-                scratch.sorted.extend_from_slice(&gp.rules[ri].body);
+                scratch.sorted.extend_from_slice(&gp.rules()[ri].body);
                 scratch.sorted.sort_unstable();
                 scratch.sorted.dedup();
                 &scratch.sorted
@@ -480,11 +480,11 @@ impl SetFinder {
             }
             if !self.rest.is_empty() {
                 for &ra in &by_head[a as usize] {
-                    self.marks.mark_rule(ra, &gp.rules[ra].body, &self.set_of);
+                    self.marks.mark_rule(ra, &gp.rules()[ra].body, &self.set_of);
                     if !self.rest.iter().all(|&b| {
                         by_head[b as usize]
                             .iter()
-                            .all(|&rb| self.marks.clashes(&gp.rules[rb].body, &self.set_of))
+                            .all(|&rb| self.marks.clashes(&gp.rules()[rb].body, &self.set_of))
                     }) {
                         break 'test false;
                     }
@@ -521,11 +521,11 @@ impl SetFinder {
                 }
                 if !self.runs.is_empty() {
                     for &ra in &x.rules(&self.store)[j..j_end] {
-                        self.marks.mark_rule(ra, &gp.rules[ra].body, &self.set_of);
+                        self.marks.mark_rule(ra, &gp.rules()[ra].body, &self.set_of);
                         if !self.runs.iter().all(|&(s, e)| {
                             self.store.rules[s..e]
                                 .iter()
-                                .all(|&rb| self.marks.clashes(&gp.rules[rb].body, &self.set_of))
+                                .all(|&rb| self.marks.clashes(&gp.rules()[rb].body, &self.set_of))
                         }) {
                             break 'test false;
                         }
@@ -539,11 +539,11 @@ impl SetFinder {
         // set rules the set out for every atom with that body.
         if !exclusive {
             for &(ra, b) in &self.scratch.shared {
-                self.marks.mark_rule(ra, &gp.rules[ra].body, &self.set_of);
+                self.marks.mark_rule(ra, &gp.rules()[ra].body, &self.set_of);
                 if !self.sets.iter(i).all(|m| {
                     by_head[m as usize]
                         .iter()
-                        .all(|&rb| self.marks.clashes(&gp.rules[rb].body, &self.set_of))
+                        .all(|&rb| self.marks.clashes(&gp.rules()[rb].body, &self.set_of))
                 }) {
                     self.failed.push((b, i));
                 }
@@ -647,7 +647,7 @@ fn listed_clashes<'a>(
     (key_id, n): (usize, usize),
     ri: usize,
 ) -> impl Iterator<Item = usize> + 'a {
-    gp.rules[ri].body.iter().flat_map(move |&l| {
+    gp.rules()[ri].body.iter().flat_map(move |&l| {
         [Some(lit_index(&l)), clash_code(l, set_of, n)]
             .into_iter()
             .flatten()
@@ -751,7 +751,7 @@ impl SetFinder {
         j: usize,
         b: AtomId,
     ) {
-        match by_head[b as usize].first().map(|&r| &gp.rules[r].body) {
+        match by_head[b as usize].first().map(|&r| &gp.rules()[r].body) {
             Some(body)
                 if body.iter().all(|l| {
                     !l.is_positive()
@@ -1242,7 +1242,7 @@ fn collect_selectors(
         rules
             .iter()
             .take(1)
-            .flat_map(|&ri| gp.rules[ri].body.iter())
+            .flat_map(|&ri| gp.rules()[ri].body.iter())
             .filter(|l| l.is_positive() && set_of[l.atom() as usize] != usize::MAX)
             .map(|l| (set_of[l.atom() as usize], l.atom())),
     );
@@ -1270,7 +1270,7 @@ fn collect_selectors(
         let at = selectors.len();
         selectors.resize(at + w, AtomId::MAX);
         let mut filled = 0;
-        for l in gp.rules[ri].body.iter().filter(|l| l.is_positive()) {
+        for l in gp.rules()[ri].body.iter().filter(|l| l.is_positive()) {
             let s = set_of[l.atom() as usize];
             if s == usize::MAX {
                 continue;
@@ -1308,7 +1308,7 @@ mod tests {
             .map(|set| {
                 let mut names: Vec<String> = set
                     .iter()
-                    .map(|&a| gp.atoms[a as usize].to_string())
+                    .map(|&a| gp.atoms()[a as usize].to_string())
                     .collect();
                 names.sort();
                 names

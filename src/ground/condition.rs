@@ -245,7 +245,7 @@ fn settled(gp: &mut GroundProgram, observing: bool) -> Option<(Conditioned, Coun
         let mut p = Propagation::with_sets(gp, &[], Vec::new());
         p.propagate_evidence(&none).ok()?;
         if !(0..gp.num_atoms()).all(|a| {
-            gp.kinds[a] != AtomKind::Derived
+            gp.kinds()[a] != AtomKind::Derived
                 || (p.val[a] != Val::Unknown && p.justified(a as AtomId))
         }) {
             return None;
@@ -255,7 +255,7 @@ fn settled(gp: &mut GroundProgram, observing: bool) -> Option<(Conditioned, Coun
         // table route's evaluation order, [`crate::ground::table`]), no atom
         // depends on itself, and the components are not needed to tell.
         let ordered = gp
-            .rules
+            .rules()
             .iter()
             .all(|r| r.body.iter().all(|l| l.atom() < r.head));
         if !ordered
@@ -331,7 +331,7 @@ fn fixes_a_fact(gp: &GroundProgram, val: &[Val], certain: &[bool]) -> bool {
         }
     }
     (0..gp.num_atoms())
-        .any(|a| matches!(gp.kinds[a], AtomKind::Fact(_)) && val[a] != Val::Unknown && !known[a])
+        .any(|a| matches!(gp.kinds()[a], AtomKind::Fact(_)) && val[a] != Val::Unknown && !known[a])
 }
 
 /// `gp` rewritten on the values `val` the propagation found, `certain` the
@@ -355,7 +355,7 @@ fn rewrite(
     // observations.
     let mut known = vec![false; gp.num_atoms()];
     let mut ruled = vec![false; gp.num_atoms()];
-    for r in &gp.rules {
+    for r in gp.rules() {
         ruled[r.head as usize] = true;
         known[r.head as usize] |= r.body.is_empty();
     }
@@ -365,14 +365,14 @@ fn rewrite(
         }
     }
     for a in 0..gp.num_atoms() {
-        known[a] |= certain[a] || (gp.kinds[a] == AtomKind::Derived && !ruled[a]);
+        known[a] |= certain[a] || (gp.kinds()[a] == AtomKind::Derived && !ruled[a]);
     }
     let (mut out, mut factor) = (Conditioned::default(), Count::ONE);
     for a in 0..gp.num_atoms() {
         if val[a] == Val::Unknown || known[a] {
             continue;
         }
-        match gp.kinds[a] {
+        match gp.kinds()[a] {
             AtomKind::Fact(_) => out.facts += 1,
             AtomKind::Derived => out.atoms += 1,
         }
@@ -382,7 +382,7 @@ fn rewrite(
         return (Conditioned::default(), Count::ONE);
     }
     // Fixed facts become certain, their weights a factor of `P(e)`.
-    for (kind, &v) in gp.kinds.iter_mut().zip(val) {
+    for (kind, &v) in gp.kinds_mut().iter_mut().zip(val) {
         if let (AtomKind::Fact(p), Val::True | Val::False) = (*kind, v) {
             factor = (factor * Count::new(p.of(v == Val::True))).normalized();
             *kind = AtomKind::Fact(if v == Val::True {
@@ -393,20 +393,21 @@ fn rewrite(
         }
     }
     // Fixed derived atoms are read as their values.
-    let fixed = |l: GLit| match (gp.kinds[l.atom() as usize], val[l.atom() as usize]) {
+    let old = std::mem::take(gp.rules_mut());
+    let fixed = |l: GLit| match (gp.kinds()[l.atom() as usize], val[l.atom() as usize]) {
         (AtomKind::Derived, Val::True) => Some(l.is_positive()),
         (AtomKind::Derived, Val::False) => Some(!l.is_positive()),
         _ => None,
     };
     // The clauses that define the gates go.
-    let mut defining = vec![false; gp.rules.len()];
+    let mut defining = vec![false; old.len()];
     for gate in gates {
         for &ri in &gate.clauses {
             defining[ri as usize] = true;
         }
     }
-    let mut rules = Vec::with_capacity(gp.rules.len());
-    for (ri, mut r) in std::mem::take(&mut gp.rules).into_iter().enumerate() {
+    let mut rules = Vec::with_capacity(old.len());
+    for (ri, mut r) in old.into_iter().enumerate() {
         if defining[ri] || r.body.iter().any(|&l| fixed(l) == Some(false)) {
             continue;
         }
@@ -414,12 +415,15 @@ fn rewrite(
         r.body.retain(|&l| fixed(l).is_none());
         rules.push(GroundRule::new(r.head, r.body));
     }
-    gp.rules = rules;
+    *gp.rules_mut() = rules;
     if observe {
         for a in 0..gp.num_atoms() {
-            if gp.kinds[a] == AtomKind::Derived && val[a] != Val::Unknown && !known[a] {
-                gp.evidence
-                    .push((gp.atoms[a].clone(), Some(a as AtomId), val[a] == Val::True));
+            if gp.kinds()[a] == AtomKind::Derived && val[a] != Val::Unknown && !known[a] {
+                gp.evidence.push((
+                    gp.atoms()[a].clone(),
+                    Some(a as AtomId),
+                    val[a] == Val::True,
+                ));
             }
         }
     }
@@ -428,8 +432,8 @@ fn rewrite(
     // the weight one half of each of its values, which its definition
     // summed out, a factor of the counts.
     for gate in gates {
-        gp.kinds[gate.fact as usize] = AtomKind::Derived;
-        gp.rules.extend(gate.rules());
+        gp.kinds_mut()[gate.fact as usize] = AtomKind::Derived;
+        gp.rules_mut().extend(gate.rules());
     }
     (out, factor.shifted(-(gates.len() as i64)))
 }
@@ -445,7 +449,7 @@ fn merge_equal_facts(
 ) {
     let mut weight: Vec<Option<Prob>> = vec![None; gp.num_atoms()];
     for &(g, f, same) in equal {
-        let p = |a: AtomId| match gp.kinds[a as usize] {
+        let p = |a: AtomId| match gp.kinds()[a as usize] {
             AtomKind::Fact(p) => p,
             AtomKind::Derived => unreachable!("an open fact"),
         };
@@ -459,12 +463,13 @@ fn merge_equal_facts(
         });
     }
     for &(g, f, same) in equal {
-        gp.kinds[g as usize] = AtomKind::Derived;
-        gp.rules.push(GroundRule::new(g, vec![GLit::new(f, same)]));
+        gp.kinds_mut()[g as usize] = AtomKind::Derived;
+        gp.rules_mut()
+            .push(GroundRule::new(g, vec![GLit::new(f, same)]));
     }
     for (f, w) in weight.iter().enumerate() {
         if let Some(w) = w {
-            gp.kinds[f] = AtomKind::Fact(*w);
+            gp.kinds_mut()[f] = AtomKind::Fact(*w);
             out.into += 1;
         }
     }
@@ -476,18 +481,20 @@ fn merge_equal_facts(
 pub(crate) fn drop_settled_evidence(gp: &mut GroundProgram) {
     let mut certain = vec![false; gp.num_atoms()];
     let mut ruled = vec![false; gp.num_atoms()];
-    for r in &gp.rules {
+    for r in gp.rules() {
         ruled[r.head as usize] = true;
         if r.body.is_empty() {
             certain[r.head as usize] = true;
         }
     }
-    let kinds = &gp.kinds;
-    gp.evidence.retain(|&(_, a, v)| match a {
+    let mut evidence = std::mem::take(&mut gp.evidence);
+    let kinds = gp.kinds();
+    evidence.retain(|&(_, a, v)| match a {
         Some(a) if v => !certain[a as usize],
         Some(a) => ruled[a as usize] || kinds[a as usize] != AtomKind::Derived,
         None => true,
     });
+    gp.evidence = evidence;
 }
 
 #[cfg(test)]
@@ -512,7 +519,7 @@ mod tests {
         assert_eq!((conditioned.facts, conditioned.atoms), (2, 1));
         assert!((weight.to_f64() - 0.18).abs() < 1e-12);
         assert_eq!(
-            gp.kinds[..2],
+            gp.kinds()[..2],
             [
                 AtomKind::Fact(Prob::new(1.0)),
                 AtomKind::Fact(Prob::new(1.0))
@@ -523,12 +530,12 @@ mod tests {
         crate::ground::simplify::propagate_certain(&mut gp);
         drop_settled_evidence(&mut gp);
         assert!(gp.evidence.is_empty());
-        assert!(!gp.rules.iter().any(|r| r.head == 3));
+        assert!(!gp.rules().iter().any(|r| r.head == 3));
         // Observing c alone leaves f0 open, and with it a and b.
         let mut gp = test_program(&[0.3, 0.6], 3, rules, &[(4, true)]);
         let before = gp.clone();
         assert!(settle(&mut gp).is_none());
-        assert_eq!(gp.rules, before.rules);
+        assert_eq!(gp.rules(), before.rules());
         // A derived atom that depends on itself: p :- p, observed, is
         // fixed and its rule holds, but its least model is false.
         let mut gp = test_program(&[], 1, &[(0, &[Pos(0)])], &[(0, true)]);

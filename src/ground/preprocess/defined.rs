@@ -129,7 +129,7 @@ struct Cnf {
 /// fact eliminated.
 pub(in crate::ground) fn eliminate_defined(gp: &mut GroundProgram) -> Option<Defined> {
     if gp.evidence.is_empty()
-        || !gp.kinds.contains(&AtomKind::Fact(Prob::HALF))
+        || !gp.kinds().contains(&AtomKind::Fact(Prob::HALF))
         || !crate::ground::shape::clauses_over_facts(gp)
     {
         return None;
@@ -149,7 +149,7 @@ pub(in crate::ground) fn eliminate_defined(gp: &mut GroundProgram) -> Option<Def
     let candidate: Vec<bool> = cnf
         .facts
         .iter()
-        .map(|&f| gp.kinds[f as usize] == AtomKind::Fact(Prob::HALF) && !asked[f as usize])
+        .map(|&f| gp.kinds()[f as usize] == AtomKind::Fact(Prob::HALF) && !asked[f as usize])
         .collect();
     let candidates = candidate.iter().filter(|&&c| c).count();
     if candidates == 0 {
@@ -216,7 +216,7 @@ pub(in crate::ground) fn eliminate_defined(gp: &mut GroundProgram) -> Option<Def
 }
 
 fn apply_defined(gp: &mut GroundProgram, cnf: &Cnf, kept: &[bool], resolvents: &[Vec<Lit>]) {
-    let mut dead_rule = vec![false; gp.rules.len()];
+    let mut dead_rule = vec![false; gp.rules().len()];
     let mut dead_observation = vec![false; gp.evidence.len()];
     let dropped = cnf
         .origin
@@ -230,20 +230,19 @@ fn apply_defined(gp: &mut GroundProgram, cnf: &Cnf, kept: &[bool], resolvents: &
         }
     }
     let mut dead = dead_rule.iter();
-    gp.rules.retain(|_| !*dead.next().unwrap());
+    gp.retain_rules(|_| !*dead.next().unwrap());
     let mut dead = dead_observation.iter();
     gp.evidence.retain(|_| !*dead.next().unwrap());
     for (k, clause) in resolvents.iter().enumerate() {
-        let h = gp.atoms.len() as AtomId;
+        let h = gp.atoms().len() as AtomId;
         let atom = Atom::new(RESOLVENT_NAME, Args::One(Term::Int(k as i64)));
-        gp.atoms.push(atom.clone());
-        gp.kinds.push(AtomKind::Derived);
+        gp.push_atom(atom.clone(), AtomKind::Derived);
         // The clause fails where each of its literals does.
         let body = clause
             .iter()
             .map(|&l| GLit::new(cnf.facts[(l >> 1) as usize], l & 1 == 1))
             .collect();
-        gp.rules.push(GroundRule::new(h, body));
+        gp.rules_mut().push(GroundRule::new(h, body));
         gp.evidence.push((atom, Some(h), false));
     }
 }
@@ -290,7 +289,7 @@ fn cnf(gp: &GroundProgram, copy: &[Option<GLit>]) -> Option<Cnf> {
             return None;
         } else {
             for &ri in &by_head[a as usize] {
-                let r = &gp.rules[ri];
+                let r = &gp.rules()[ri];
                 if r.pairs {
                     return None;
                 }

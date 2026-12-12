@@ -124,7 +124,7 @@ pub use preprocess::support::SupportStats;
 pub(crate) use program::{AtomId, AtomKind, Prob, RulesByHead};
 pub use program::{GLit, GroundProgram, GroundRule, GroundStats};
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use crate::eval::Count;
 use crate::syntax::{Name, Program};
@@ -491,7 +491,7 @@ fn finish_keeping(
     let mut asked = FxHashSet::default();
     gp.queries
         .retain(|(atom, _, positive)| asked.insert((atom.clone(), *positive)));
-    gp.stats.as_ground = (gp.num_atoms(), gp.rules.len());
+    gp.stats.as_ground = (gp.num_atoms(), gp.rules().len());
     let simplified = simplified(gp, opts, true);
     let kept = (simplified.gp.num_derived() >= keep).then(|| simplified.clone());
     (finished(simplified, opts, opts.views), kept)
@@ -583,7 +583,6 @@ fn simplified(mut gp: GroundProgram, opts: &GroundOptions, write_values: bool) -
             simplify::propagate_certain(&mut gp);
             condition::drop_settled_evidence(&mut gp);
             simplify::restrict_to_relevant(&mut gp);
-            gp.structure = OnceLock::new();
             Stage::Settled(settled)
         }
         None => {
@@ -623,7 +622,6 @@ fn finished(simplified: Simplified, opts: &GroundOptions, inline: bool) -> Groun
         if defined.eliminated > 0 || defined.implied.implied > 0 {
             condition::drop_settled_evidence(&mut gp);
             simplify::restrict_to_relevant(&mut gp);
-            gp.structure = OnceLock::new();
             gp.weight = gp.weight.shifted(-(defined.eliminated as i64)).normalized();
         }
         gp.stats.defined = Some(defined);
@@ -684,9 +682,8 @@ fn conditioned_on_structure(
             condition::drop_settled_evidence(gp);
         }
         simplify::restrict_to_relevant(gp);
-        gp.structure = OnceLock::new();
     } else {
-        gp.structure = OnceLock::from(Arc::new(tables.into_structure()));
+        gp.keep_structure(Arc::new(tables.into_structure()));
     }
     (conditioned, weight)
 }
@@ -713,7 +710,6 @@ pub(crate) fn restricted(gp: &GroundProgram, queries: &[usize]) -> GroundProgram
     let mut part = gp.clone();
     part.queries = queries.iter().map(|&i| gp.queries[i].clone()).collect();
     simplify::restrict_to_relevant(&mut part);
-    part.structure = OnceLock::new();
     if part.options.detach {
         drop_detached(&mut part);
     }
@@ -754,7 +750,6 @@ fn drop_detached(gp: &mut GroundProgram) {
     }
     let detached = detach::drop_detached(gp);
     if detached > 0 {
-        gp.structure = OnceLock::new();
         simplify::restrict_to_relevant(gp);
         gp.stats.detached += detached;
     }
@@ -1024,9 +1019,9 @@ mod tests {
                 super::normalize::normalize(&program, Default::default()).expect("normalizes");
             let magic = super::magic::rewrite(&norm).expect("rewrites").program;
             let gp = super::engine::ground_normalized(&magic, None).expect("grounds");
-            gp.atoms
+            gp.atoms()
                 .iter()
-                .zip(&gp.kinds)
+                .zip(gp.kinds())
                 .filter(|(_, k)| matches!(k, super::AtomKind::Fact(_)))
                 .map(|(a, _)| a.to_string())
                 .collect()
@@ -1051,10 +1046,10 @@ mod tests {
         let magic = super::magic::rewrite(&norm).expect("rewrites").program;
         let gp = super::engine::ground_normalized(&magic, None).expect("grounds");
         let eq: Vec<super::AtomId> = gp
-            .rules
+            .rules()
             .iter()
             .map(|r| r.head)
-            .filter(|&h| &*gp.atoms[h as usize].name == "eq")
+            .filter(|&h| &*gp.atoms()[h as usize].name == "eq")
             .collect();
         let atoms: rustc_hash::FxHashSet<super::AtomId> = eq.iter().copied().collect();
         assert!(atoms.len() >= 36, "{}", atoms.len());

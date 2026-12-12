@@ -242,7 +242,7 @@ pub(crate) fn fact_variables(gp: &GroundProgram, order: &[AtomId]) -> Vec<Option
 /// negates it. On the circuits a bit-blasting front end builds, two thirds
 /// of the atoms are gates of one rule (`ground::steps`).
 fn conjoined(gp: &GroundProgram, rules: &[usize]) -> bool {
-    matches!(rules, &[r] if !gp.rules[r].pairs)
+    matches!(rules, &[r] if !gp.rules()[r].pairs)
 }
 
 /// The fact `v` and the derived atom `k` of an atom whose rules are
@@ -254,10 +254,10 @@ fn equivalence(gp: &GroundProgram, rules: &[usize]) -> Option<(AtomId, AtomId)> 
     };
     // A body of one fact literal and one derived literal, fact first.
     let split = |ri: usize| -> Option<(GLit, GLit)> {
-        let &[x, y] = gp.rules[ri].body.as_slice() else {
+        let &[x, y] = gp.rules()[ri].body.as_slice() else {
             return None;
         };
-        let derived = |l: GLit| gp.kinds[l.atom() as usize] == AtomKind::Derived;
+        let derived = |l: GLit| gp.kinds()[l.atom() as usize] == AtomKind::Derived;
         match (derived(x), derived(y)) {
             (false, true) => Some((x, y)),
             (true, false) => Some((y, x)),
@@ -292,7 +292,7 @@ fn dying_atoms(
     comp_of: &[u32],
 ) -> (Vec<u32>, Vec<AtomId>, Vec<u32>) {
     let mut last = comp_of.to_vec();
-    for r in &gp.rules {
+    for r in gp.rules() {
         let reader = comp_of[r.head as usize];
         for l in &r.body {
             let b = l.atom() as usize;
@@ -373,10 +373,10 @@ fn last_reads(
             continue;
         }
         for &ri in &by_head[a as usize] {
-            for body in gp.rules[ri].bodies() {
+            for body in gp.rules()[ri].bodies() {
                 for l in body.iter() {
                     let b = l.atom() as usize;
-                    if gp.kinds[b] == AtomKind::Derived && dies_after[b] == c as u32 {
+                    if gp.kinds()[b] == AtomKind::Derived && dies_after[b] == c as u32 {
                         left[b] += 1;
                     }
                 }
@@ -913,7 +913,7 @@ impl Compilation {
         projection: Projection,
     ) -> Result<Self, CompileError> {
         let n = gp.num_atoms();
-        for (a, k) in gp.kinds.iter().enumerate() {
+        for (a, k) in gp.kinds().iter().enumerate() {
             if matches!(k, AtomKind::Fact(_)) && var_of[a].is_none() {
                 return Err(CompileError::UnmappedFact(a as AtomId));
             }
@@ -978,7 +978,7 @@ impl Compilation {
             lambda_cache: std::cell::RefCell::new(Formulas::new(n, 0)),
             positive: std::cell::RefCell::new(vec![formulation == Formulation::Primal; n]),
             version: std::cell::RefCell::new(vec![1; n]),
-            seen: std::cell::RefCell::new(vec![0; gp.rules.len()]),
+            seen: std::cell::RefCell::new(vec![0; gp.rules().len()]),
             worklist: None,
             sizes: vec![0; n],
             live: 0,
@@ -1543,10 +1543,10 @@ impl Compilation {
         let memo = &self.memo;
         let body_version = |ri: usize| -> u64 {
             let v = version.borrow();
-            gp.rules[ri]
+            gp.rules()[ri]
                 .body
                 .iter()
-                .filter(|l| gp.kinds[l.atom() as usize] == AtomKind::Derived)
+                .filter(|l| gp.kinds()[l.atom() as usize] == AtomKind::Derived)
                 .map(|l| v[l.atom() as usize])
                 .sum::<u64>()
                 + 1
@@ -1687,7 +1687,7 @@ impl Compilation {
                     continue;
                 }
                 seen.borrow_mut()[ri] = bv;
-                let rule = &gp.rules[ri];
+                let rule = &gp.rules()[ri];
                 if rule.pairs {
                     pairs.push(Pairs {
                         at: bodies.len(),
@@ -1725,7 +1725,7 @@ impl Compilation {
             // holds the cone of everything it depends on.
             let mut part = |l: GLit, covers: u32, on: &VtreeScope| -> Result<Part, CompileError> {
                 let b = l.atom() as usize;
-                match gp.kinds[b] {
+                match gp.kinds()[b] {
                     AtomKind::Fact(_) => {
                         let v = var_of[b].unwrap();
                         let lit = tididi::Literal::new(v, l.is_positive());
@@ -2237,7 +2237,7 @@ impl Worklist {
         let mut dependents: FxHashMap<AtomId, Vec<AtomId>> = FxHashMap::default();
         for &a in scc {
             for &ri in &by_head[a as usize] {
-                for l in &gp.rules[ri].body {
+                for l in &gp.rules()[ri].body {
                     if in_scc.contains(&l.atom()) {
                         dependents.entry(l.atom()).or_default().push(a);
                     }

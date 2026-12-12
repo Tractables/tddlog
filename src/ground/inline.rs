@@ -64,7 +64,7 @@ use rustc_hash::FxHashSet;
 
 use super::deps::recursive_predicates;
 use super::structure::Structure;
-use super::{AtomId, AtomKind, GLit, GroundProgram, GroundRule, simplify};
+use super::{AtomId, AtomKind, GLit, GroundProgram, GroundRule};
 
 /// An atom is inlined only where the literals inlining adds are at most
 /// this many times the literals of its rules and of the rules that read it.
@@ -94,7 +94,7 @@ struct Rule {
 /// counts them in its stats (the atoms of chains as `chained`, the others
 /// as `inlined`) and returns how many atoms it inlined. The atoms inlined
 /// are dropped
-/// (`simplify::compact`), so the structure is the program's no more where
+/// (`GroundProgram::compact`), so the structure is the program's no more where
 /// any was.
 pub(super) fn views(gp: &mut GroundProgram, structure: &Structure) -> usize {
     let Some(views) = Views::of(gp, structure) else {
@@ -124,8 +124,8 @@ pub(super) fn views(gp: &mut GroundProgram, structure: &Structure) -> usize {
     if inlined == 0 {
         return 0;
     }
-    gp.rules = rules.finish();
-    simplify::compact(gp);
+    *gp.rules_mut() = rules.finish();
+    gp.compact();
     gp.stats.inlined += inlined - chained;
     gp.stats.chained += chained;
     inlined
@@ -162,7 +162,12 @@ impl Views {
         // variable's (bn_munin's copies of a variable, each value read once
         // by the next copy, cost auto twice the work inlined).
         let (mut in_set, mut whole) = (vec![false; n], vec![false; n]);
-        let predicate = |a: AtomId| (&*gp.atoms[a as usize].name, gp.atoms[a as usize].args.len());
+        let predicate = |a: AtomId| {
+            (
+                &*gp.atoms()[a as usize].name,
+                gp.atoms()[a as usize].args.len(),
+            )
+        };
         for set in &structure.sets {
             let one_predicate = set.iter().all(|&a| predicate(a) == predicate(set[0]));
             let branch = |a: AtomId| seen[a as usize].single() && !kept[a as usize];
@@ -175,7 +180,7 @@ impl Views {
         let view = |a: usize| {
             let s = &seen[a];
             !kept[a]
-                && gp.kinds[a] == AtomKind::Derived
+                && gp.kinds()[a] == AtomKind::Derived
                 && s.read_positively()
                 && ((s.over_facts && !in_set[a]) || (s.single() && (!in_set[a] || whole[a])))
         };
@@ -186,15 +191,16 @@ impl Views {
         // several bodies or negated.
         let shared: FxHashSet<(&str, usize)> = (0..n)
             .filter(|&a| seen[a].reads > 1 || seen[a].negated)
-            .map(|a| gp.atoms[a].signature())
+            .map(|a| gp.atoms()[a].signature())
             .collect();
         let mut chain = vec![false; n];
         for (a, recursive) in recursive_predicates(gp).into_iter().enumerate() {
             kept[a] |= recursive
-                && (shared.contains(&gp.atoms[a].signature()) || gp.atoms[a].name.starts_with('$'));
+                && (shared.contains(&gp.atoms()[a].signature())
+                    || gp.atoms()[a].name.starts_with('$'));
             chain[a] = recursive && !kept[a];
         }
-        let bound = CHAIN_GROWTH * gp.rules.iter().map(|r| r.body.len()).max().unwrap_or(0);
+        let bound = CHAIN_GROWTH * gp.rules().iter().map(|r| r.body.len()).max().unwrap_or(0);
         Some(Views {
             kept,
             in_set,
@@ -233,7 +239,7 @@ impl Views {
         }
         let (in_set, whole) = (self.in_set[a as usize], self.whole[a as usize]);
         let substituted = uses == 1 && own.len() == 1 && (!in_set || whole);
-        let is_fact = |a: AtomId| matches!(gp.kinds[a as usize], AtomKind::Fact(_));
+        let is_fact = |a: AtomId| matches!(gp.kinds()[a as usize], AtomKind::Fact(_));
         if !substituted
             && (in_set
                 || !own
@@ -278,7 +284,7 @@ impl Rules {
     fn of(gp: &GroundProgram) -> Rules {
         let n = gp.num_atoms();
         let rules: Vec<Rule> = gp
-            .rules
+            .rules()
             .iter()
             .enumerate()
             .map(|(i, r)| Rule {
@@ -440,7 +446,7 @@ fn seen(gp: &GroundProgram) -> Vec<Seen> {
         };
         gp.num_atoms()
     ];
-    for r in &gp.rules {
+    for r in gp.rules() {
         let mut over_facts = true;
         for l in &r.body {
             let a = l.atom() as usize;
@@ -448,7 +454,7 @@ fn seen(gp: &GroundProgram) -> Vec<Seen> {
                 true => seen[a].reads = seen[a].reads.saturating_add(1),
                 false => seen[a].negated = true,
             }
-            over_facts &= matches!(gp.kinds[a], AtomKind::Fact(_));
+            over_facts &= matches!(gp.kinds()[a], AtomKind::Fact(_));
         }
         let head = &mut seen[r.head as usize];
         head.rules = head.rules.saturating_add(1);

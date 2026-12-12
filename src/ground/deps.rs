@@ -41,7 +41,7 @@ pub(crate) fn derived_sccs(gp: &GroundProgram, by_head: &RulesByHead) -> Vec<Vec
     let n = gp.num_atoms();
     // A byte per atom, rather than reading the kinds, sixteen bytes each,
     // at random once per body literal.
-    let derived: Vec<bool> = gp.kinds.iter().map(|k| *k == AtomKind::Derived).collect();
+    let derived: Vec<bool> = gp.kinds().iter().map(|k| *k == AtomKind::Derived).collect();
     // The next successor of a node from a cursor over its rules and their
     // literals: the derived atoms its rules' bodies read, in order, with no
     // list of them allocated per node. A successor the
@@ -53,7 +53,7 @@ pub(crate) fn derived_sccs(gp: &GroundProgram, by_head: &RulesByHead) -> Vec<Vec
     let next = |a: usize, (rule, lit): &mut (usize, usize)| -> Option<usize> {
         let rules = &by_head[a];
         while *rule < rules.len() {
-            let body = &gp.rules[rules[*rule]].body;
+            let body = &gp.rules()[rules[*rule]].body;
             while *lit < body.len() {
                 let b = body[*lit].atom() as usize;
                 *lit += 1;
@@ -178,7 +178,7 @@ pub(crate) fn strongly_connected(n: usize, edges: &[(usize, usize)]) -> Vec<usiz
 pub(crate) fn recursive_predicates(gp: &GroundProgram) -> Vec<bool> {
     let mut index: FxHashMap<(&str, usize), usize> = FxHashMap::default();
     let predicate: Vec<usize> = gp
-        .atoms
+        .atoms()
         .iter()
         .map(|atom| {
             let next = index.len();
@@ -186,9 +186,9 @@ pub(crate) fn recursive_predicates(gp: &GroundProgram) -> Vec<bool> {
         })
         .collect();
     let mut edges: Vec<(usize, usize)> = Vec::new();
-    for r in &gp.rules {
+    for r in gp.rules() {
         for l in &r.body {
-            if matches!(gp.kinds[l.atom() as usize], AtomKind::Derived) {
+            if matches!(gp.kinds()[l.atom() as usize], AtomKind::Derived) {
                 edges.push((predicate[r.head as usize], predicate[l.atom() as usize]));
             }
         }
@@ -222,7 +222,7 @@ pub(crate) fn is_cyclic(gp: &GroundProgram, by_head: &RulesByHead, scc: &[AtomId
     let a = scc[0];
     by_head[a as usize]
         .iter()
-        .any(|&ri| gp.rules[ri].body.iter().any(|l| l.atom() == a))
+        .any(|&ri| gp.rules()[ri].body.iter().any(|l| l.atom() == a))
 }
 
 /// Does some rule of an atom in the component negate an atom of the component?
@@ -237,7 +237,7 @@ pub(crate) fn has_internal_negation(
     let members: FxHashSet<AtomId> = scc.iter().copied().collect();
     scc.iter().any(|&a| {
         by_head[a as usize].iter().any(|&ri| {
-            gp.rules[ri]
+            gp.rules()[ri]
                 .body
                 .iter()
                 .any(|l| !l.is_positive() && members.contains(&l.atom()))
@@ -309,7 +309,7 @@ fn merged_by_facts(
         let start = dep_list.len();
         for &h in scc {
             for &ri in &by_head[h as usize] {
-                for l in &gp.rules[ri].body {
+                for l in &gp.rules()[ri].body {
                     let a = l.atom() as usize;
                     match scc_of[a] {
                         usize::MAX => match owner[a] {
@@ -491,7 +491,7 @@ pub(crate) fn fan_in(gp: &GroundProgram, deepest: bool) -> Vec<u32> {
     let reads = |x: usize| {
         by_head[x]
             .iter()
-            .flat_map(|&r| gp.rules[r].body.iter().map(|l| l.atom() as usize))
+            .flat_map(|&r| gp.rules()[r].body.iter().map(|l| l.atom() as usize))
     };
     let mut roots: Vec<usize> = gp
         .evidence
@@ -593,7 +593,7 @@ pub(crate) fn depths(gp: &GroundProgram) -> Vec<u32> {
     let reads = |x: usize| {
         by_head[x]
             .iter()
-            .flat_map(|&r| gp.rules[r].body.iter().map(|l| l.atom() as usize))
+            .flat_map(|&r| gp.rules()[r].body.iter().map(|l| l.atom() as usize))
     };
     let all: Vec<usize> = (0..gp.num_atoms()).collect();
     cone_depths(gp.num_atoms(), &all, reads)
@@ -651,10 +651,10 @@ pub(crate) mod tests {
         order.iter().enumerate().all(|(i, unit)| {
             unit.iter().all(|&h| {
                 by_head[h as usize].iter().all(|&ri| {
-                    gp.rules[ri]
+                    gp.rules()[ri]
                         .body
                         .iter()
-                        .filter(|l| gp.kinds[l.atom() as usize] == AtomKind::Derived)
+                        .filter(|l| gp.kinds()[l.atom() as usize] == AtomKind::Derived)
                         .all(|l| rank[l.atom() as usize] <= i)
                 })
             })
@@ -715,7 +715,7 @@ pub(crate) mod tests {
             facts.sort_by_key(|&a| place[a as usize]);
             let names: Vec<String> = facts
                 .iter()
-                .map(|&a| gp.atoms[a as usize].to_string())
+                .map(|&a| gp.atoms()[a as usize].to_string())
                 .collect();
             assert_eq!(names.len(), 9, "{names:?}");
             for (chunk, bit) in names.chunks(3).zip(["2", "1", "0"]) {
@@ -741,13 +741,13 @@ pub(crate) mod tests {
         );
         for deepest in [true, false] {
             let place = fan_in(&gp, deepest);
-            for r in &gp.rules {
+            for r in gp.rules() {
                 for l in &r.body {
                     assert!(
                         place[l.atom() as usize] < place[r.head as usize],
                         "deepest {deepest}: {} before {}",
-                        gp.atoms[r.head as usize],
-                        gp.atoms[l.atom() as usize]
+                        gp.atoms()[r.head as usize],
+                        gp.atoms()[l.atom() as usize]
                     );
                 }
             }

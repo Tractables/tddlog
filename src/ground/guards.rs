@@ -598,7 +598,7 @@ struct Pass<'a> {
 /// program without pairs rules in which a rule reads a fact within the
 /// range of one of its derived literals; `None` where it does not.
 fn applicable(gp: &GroundProgram) -> Option<(RulesByHead, Vec<Cover>)> {
-    if gp.rules.iter().any(|r| r.pairs) {
+    if gp.rules().iter().any(|r| r.pairs) {
         return None;
     }
     let by_head = gp.rules_by_head();
@@ -624,7 +624,7 @@ fn applicable(gp: &GroundProgram) -> Option<(RulesByHead, Vec<Cover>)> {
         let a = c[0] as usize;
         iv.clear();
         for &ri in &by_head[a] {
-            for l in &gp.rules[ri].body {
+            for l in &gp.rules()[ri].body {
                 iv.extend(cover[l.atom() as usize].intervals());
             }
         }
@@ -640,7 +640,7 @@ fn applicable(gp: &GroundProgram) -> Option<(RulesByHead, Vec<Cover>)> {
                 })
         })
     };
-    gp.rules.iter().any(guarded).then_some((by_head, cover))
+    gp.rules().iter().any(guarded).then_some((by_head, cover))
 }
 
 /// Whether the conditioning on guards applies to `gp` ([`applicable`])
@@ -728,13 +728,13 @@ pub(super) fn condition(gp: &mut GroundProgram) -> Option<()> {
     let gp = &mut *gp;
     let first = gp.stats.guarded;
     for k in 0..made {
-        gp.atoms
-            .push(Atom::new(NAME, vec![Term::Int((first + k) as i64)]));
-        gp.kinds.push(AtomKind::Derived);
+        gp.push_atom(
+            Atom::new(NAME, vec![Term::Int((first + k) as i64)]),
+            AtomKind::Derived,
+        );
     }
     gp.stats.guarded += made;
-    gp.rules = rules;
-    gp.structure = std::sync::OnceLock::new();
+    *gp.rules_mut() = rules;
     gp.stats.decisions = decisions.map(Arc::new);
     simplify::restrict_to_relevant(gp);
     Some(())
@@ -750,7 +750,7 @@ impl<'a> Pass<'a> {
         let (mut heads, mut starts, mut body) = (vec![0u32], vec![0u32], Vec::new());
         for rules in by_head.iter() {
             for &ri in rules {
-                body.extend(gp.rules[ri].body.iter().map(|&lit| BodyLit {
+                body.extend(gp.rules()[ri].body.iter().map(|&lit| BodyLit {
                     lit,
                     fact: gp.is_fact(lit.atom()),
                     cover: cover[lit.atom() as usize],
@@ -798,7 +798,7 @@ impl<'a> Pass<'a> {
     /// Whether `a`, an atom of the program or one the pass made, is a fact.
     fn is_fact(&self, a: AtomId) -> bool {
         self.gp
-            .kinds
+            .kinds()
             .get(a as usize)
             .is_some_and(|k| matches!(k, AtomKind::Fact(_)))
     }
@@ -1181,7 +1181,7 @@ impl<'a> Pass<'a> {
         let mut bodies: Vec<Vec<GLit>> = self.by_head[x as usize]
             .iter()
             .map(|&ri| {
-                let mut b = self.gp.rules[ri].body.clone();
+                let mut b = self.gp.rules()[ri].body.clone();
                 b.sort_unstable();
                 b.dedup();
                 b
@@ -1347,7 +1347,7 @@ impl<'a> Pass<'a> {
             .map(|(node, l, from)| Context {
                 node: *node as u32,
                 parent: index.get(from.as_slice()).copied(),
-                fact: self.gp.atoms[l.atom() as usize].clone(),
+                fact: self.gp.atoms()[l.atom() as usize].clone(),
                 positive: l.is_positive(),
             })
             .collect();
@@ -1578,7 +1578,7 @@ struct Tree<'g> {
 impl Tree<'_> {
     fn leaf(&mut self, a: AtomId) -> usize {
         self.nodes
-            .push(DecisionNode::Leaf(self.gp.atoms[a as usize].clone()));
+            .push(DecisionNode::Leaf(self.gp.atoms()[a as usize].clone()));
         self.nodes.len() - 1
     }
 
@@ -1756,7 +1756,7 @@ mod tests {
         facts.sort_by_key(|&a| met[a as usize]);
         let names: Vec<String> = facts
             .iter()
-            .map(|&a| gp.atoms[a as usize].to_string())
+            .map(|&a| gp.atoms()[a as usize].to_string())
             .collect();
         let at = |name: &str| {
             names

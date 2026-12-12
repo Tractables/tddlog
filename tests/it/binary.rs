@@ -513,8 +513,8 @@ fn a_running_sum_read_in_binary_merges_its_bits_rows() {
     // more are read in binary, by the next sum and by `sum`, and the rows
     // of those of five and more read a sum in binary.
     let mut bit_rules = std::collections::BTreeMap::new();
-    for r in &all.rules {
-        let head = all.atoms[r.head as usize].to_string();
+    for r in all.rules() {
+        let head = all.atoms()[r.head as usize].to_string();
         if let Some(rest) = head.strip_prefix("'$b'('partial(") {
             *bit_rules
                 .entry(rest.split(',').next().unwrap().parse::<usize>().unwrap())
@@ -562,14 +562,14 @@ fn queried_values_of_a_set_read_in_binary() {
         .encoding
         .indicators
         .iter()
-        .map(|i| (i.var, all.atoms[i.atom as usize].to_string()))
+        .map(|i| (i.var, all.atoms()[i.atom as usize].to_string()))
         .collect();
     for s in 0..=45 {
         let name = format!("partial(5,{s})");
         let rules: Vec<_> = all
-            .rules
+            .rules()
             .iter()
-            .filter(|r| all.atoms[r.head as usize].to_string() == name)
+            .filter(|r| all.atoms()[r.head as usize].to_string() == name)
             .collect();
         assert_eq!(rules.len(), 1, "{name}: one rule");
         assert_eq!(

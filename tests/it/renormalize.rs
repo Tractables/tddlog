@@ -244,7 +244,7 @@ fn the_rows_keep_the_heads_left_and_their_masses() {
                 "{k} values, {rows:?}: {} rows renormalized:\n{ground}",
                 ground.stats.conditioned.renormalized
             );
-            let name = |a: u32| ground.atoms[a as usize].to_string();
+            let name = |a: u32| ground.atoms()[a as usize].to_string();
             // A rule for a ruled-out atom: with the masses on a false head,
             // the dead head of a row, `c(3) :- a(i), \+w`.
             let dead = |r: &tddlog::ground::GroundRule| {
@@ -254,13 +254,13 @@ fn the_rows_keep_the_heads_left_and_their_masses() {
             };
             let defines = |atom: &str| {
                 ground
-                    .rules
+                    .rules()
                     .iter()
                     .any(|r| name(r.head) == atom && !(dead_head && dead(r)))
             };
             let reads = |atom: &str| {
                 ground
-                    .rules
+                    .rules()
                     .iter()
                     .any(|r| r.body.iter().any(|l| name(l.atom()) == atom))
             };
@@ -271,13 +271,13 @@ fn the_rows_keep_the_heads_left_and_their_masses() {
                 );
             }
             let own_atom = ground
-                .atoms
+                .atoms()
                 .iter()
                 .any(|a| a.to_string().starts_with("'$rn_bad'"));
             if dead_head {
                 assert!(
                     ground
-                        .rules
+                        .rules()
                         .iter()
                         .any(|r| name(r.head) == "c(3)" && dead(r)),
                     "{k} values, {rows:?}: no dead head:\n{ground}"

@@ -780,7 +780,7 @@ fn a_program_with_nothing_to_order_matches_problog_round_after_round() {
         let run = bounded_alone(&gp, trial);
         assert!(run.attempts > 1, "{trial}: one attempt");
         assert!(
-            run.ground.atoms.iter().any(|a| &*a.name == "$via"),
+            run.ground.atoms().iter().any(|a| &*a.name == "$via"),
             "{trial}: no label atoms"
         );
         if trial.is_dynamic() {
@@ -1593,7 +1593,7 @@ fn td_comes_first_where_the_rules_read_copies_of_facts() {
         (1, 1)
     );
     assert!(
-        gp.rules
+        gp.rules()
             .iter()
             .any(|r| r.body.iter().any(|l| !gp.is_fact(l.atom()))),
         "a rule reads the copy"

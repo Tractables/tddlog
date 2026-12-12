@@ -691,7 +691,7 @@ mod tests {
             assert!(leaves.binary_search(&c).is_ok(), "copy {c} is not laid out");
             assert!(
                 copied
-                    .rules
+                    .rules()
                     .iter()
                     .any(|r| (r.head as usize) < n && r.body.iter().any(|l| l.atom() == c)),
                 "nothing reads copy {c}"

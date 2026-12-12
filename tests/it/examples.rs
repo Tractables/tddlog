@@ -610,7 +610,7 @@ fn equal_atoms() {
         .replace("evidence(path(1,3), true).", "");
     let ground = common::ground(&source, Rows::Classes, false);
     assert_eq!(ground.stats.from_bound_end, ["path/2"]);
-    let names: Vec<String> = ground.atoms.iter().map(|a| a.to_string()).collect();
+    let names: Vec<String> = ground.atoms().iter().map(|a| a.to_string()).collect();
     // A chain atom stays only where no path atom has its arguments.
     let chains: Vec<&str> = names
         .iter()
@@ -648,7 +648,7 @@ fn equal_atoms() {
 #[test]
 fn equal_gates() {
     let ground = ground_file("examples/equal_gates.pl");
-    let names: Vec<String> = ground.atoms.iter().map(|a| a.to_string()).collect();
+    let names: Vec<String> = ground.atoms().iter().map(|a| a.to_string()).collect();
     for gone in ["d0", "t0", "k1", "t2"] {
         assert!(
             !names.iter().any(|a| a == gone),
@@ -661,7 +661,7 @@ fn equal_gates() {
     assert_eq!(ground.stats.merged, 4, "{names:?}");
     let differ = names.iter().position(|a| a == "differ").unwrap() as u32;
     assert_eq!(
-        ground.rules.iter().filter(|r| r.head == differ).count(),
+        ground.rules().iter().filter(|r| r.head == differ).count(),
         2,
         "{ground}"
     );
@@ -686,7 +686,7 @@ fn equal_gates() {
 #[test]
 fn equal_functions() {
     let ground = ground_file("examples/equal_functions.pl");
-    let names: Vec<String> = ground.atoms.iter().map(|a| a.to_string()).collect();
+    let names: Vec<String> = ground.atoms().iter().map(|a| a.to_string()).collect();
     for gone in ["d1", "t1", "t2", "n0", "differ"] {
         assert!(
             !names.iter().any(|a| a == gone),
@@ -821,7 +821,7 @@ fn bn_split() {
         .encoding
         .indicators
         .iter()
-        .filter(|ind| ground.atoms[ind.var as usize].args.len() == 3)
+        .filter(|ind| ground.atoms()[ind.var as usize].args.len() == 3)
         .count();
     assert!(parts > 0, "a table is split");
     check(
@@ -2312,7 +2312,7 @@ fn row_classes() {
     ];
     check("row_classes.pl", &expected);
     let ground = ground_file("examples/row_classes.pl");
-    let names: Vec<String> = ground.atoms.iter().map(|a| a.to_string()).collect();
+    let names: Vec<String> = ground.atoms().iter().map(|a| a.to_string()).collect();
     // c's six rows fall into two classes; e's classes are its values, w's
     // rows can hold together and d's read one parent, so none of them is
     // rewritten.
@@ -2369,7 +2369,7 @@ fn views() {
         ],
     );
     let ground = ground_file("examples/views.pl");
-    let names: Vec<String> = ground.atoms.iter().map(|a| a.to_string()).collect();
+    let names: Vec<String> = ground.atoms().iter().map(|a| a.to_string()).collect();
     for gone in [
         "ordered(",
         "home_supplier(",
@@ -2407,7 +2407,7 @@ fn views() {
     // The body of `shipped(1)` that reads `item(1,1)` meets its complement
     // in `second_only`'s rule and is dropped.
     let second = names.iter().position(|a| a == "second_only").unwrap() as u32;
-    let rules: Vec<_> = ground.rules.iter().filter(|r| r.head == second).collect();
+    let rules: Vec<_> = ground.rules().iter().filter(|r| r.head == second).collect();
     assert_eq!(rules.len(), 1, "{}", ground);
 }
 
@@ -2427,7 +2427,7 @@ fn cover() {
         ],
     );
     let ground = ground_file("examples/cover.pl");
-    let names: Vec<String> = ground.atoms.iter().map(|a| a.to_string()).collect();
+    let names: Vec<String> = ground.atoms().iter().map(|a| a.to_string()).collect();
     // u's class atom is certain, and then t's: both tables read their
     // switches alone. w's class atom stays, and y and z2 are not certain.
     assert!(names.iter().any(|a| a.starts_with("'$c_w_")), "{names:?}");
@@ -2438,7 +2438,7 @@ fn cover() {
             .all(|a| a.starts_with("'$c_w_")),
         "{names:?}"
     );
-    for r in &ground.rules {
+    for r in ground.rules() {
         let head = &names[r.head as usize];
         if head.starts_with("u(") || head.starts_with("t(") {
             assert!(

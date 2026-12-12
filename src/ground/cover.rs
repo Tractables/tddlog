@@ -71,7 +71,7 @@ impl Cover {
         // the set's length, three places apart, for every literal the merge
         // weighs or counts.
         let mut group: Vec<(u32, u32)> = gp
-            .kinds
+            .kinds()
             .iter()
             .map(|k| {
                 if matches!(k, AtomKind::Fact(_)) {
@@ -119,9 +119,8 @@ impl Cover {
             return 0;
         }
         let certain = &self.certain;
-        gp.rules
-            .retain(|r| !certain.get(r.head as usize).copied().unwrap_or(false));
-        gp.rules.extend(
+        gp.retain_rules(|r| !certain.get(r.head as usize).copied().unwrap_or(false));
+        gp.rules_mut().extend(
             (0..certain.len() as AtomId)
                 .filter(|&a| certain[a as usize])
                 .map(|head| GroundRule::new(head, Vec::new())),
@@ -249,7 +248,7 @@ impl Merge {
         self.bodies.clear();
         for &a in atoms {
             for &ri in &by_head[a as usize] {
-                if let Some(live) = live_body(&gp.rules[ri].body, certain) {
+                if let Some(live) = live_body(&gp.rules()[ri].body, certain) {
                     self.push_body(live);
                 }
             }
@@ -271,7 +270,7 @@ impl Merge {
     ) -> Option<bool> {
         let (mut bodies, mut measure, mut empty) = (0usize, 0.0f64, false);
         for &ri in rules {
-            let body = &gp.rules[ri].body;
+            let body = &gp.rules()[ri].body;
             let Some(live) = live_body(body, certain) else {
                 continue;
             };

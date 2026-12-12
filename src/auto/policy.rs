@@ -435,16 +435,16 @@ pub(super) const DERIVED_PER_FACT: usize = 8;
 /// 85%, whose rules over derived atoms alone are 23% and 10%).
 pub(super) fn built_of_gates(gp: &GroundProgram) -> bool {
     let gates = gp
-        .rules
+        .rules()
         .iter()
         .filter(|r| !r.body.is_empty() && r.body.iter().all(|l| !gp.is_fact(l.atom())))
         .count();
-    if gates > 0 && RULES_PER_GATE * gates >= gp.rules.len() {
+    if gates > 0 && RULES_PER_GATE * gates >= gp.rules().len() {
         return true;
     }
     let n = gp.num_atoms();
     let (mut readers, mut last) = (vec![0u32; n], vec![usize::MAX; n]);
-    for (i, r) in gp.rules.iter().enumerate() {
+    for (i, r) in gp.rules().iter().enumerate() {
         for l in &r.body {
             let a = l.atom() as usize;
             if last[a] != i {

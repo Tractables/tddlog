@@ -26,8 +26,8 @@ pub(crate) struct Structure {
     /// `usize::MAX` for a fact; and the derived atoms of each predicate.
     pub(super) predicate_of: Vec<usize>,
     pub(super) atoms_of: Vec<usize>,
-    /// The atoms, rules and body literals of the program it is of, which a
-    /// program changed since is unlikely to keep all three of.
+    /// The atoms, rules and body literals of the program it is of, for
+    /// the debug check that the structure a program keeps is its own.
     size: (usize, usize, usize),
 }
 
@@ -36,7 +36,7 @@ impl Structure {
         // The sets are read off bodies that are conjunctions: the program
         // before the indicators, which write rules of pairs.
         assert!(
-            gp.rules.iter().all(|r| !r.pairs),
+            gp.rules().iter().all(|r| !r.pairs),
             "the exclusive sets of a program with rules of pairs"
         );
         let (by_head, sccs, base_of, units) = Self::components(gp);
@@ -59,7 +59,7 @@ impl Structure {
 
     /// The structure of `gp`, which switch sharing ([`super::rows`]) made
     /// of the program this is the structure of, `map` the new number of
-    /// each atom ([`super::simplify::compact`]). The sharing renames facts,
+    /// each atom ([`super::GroundProgram::compact`]). The sharing renames facts,
     /// each a table's own and read in rows that exclude each other, and
     /// drops those no rule reads any more: every derived atom reads the
     /// derived atoms it read before, so the components are the same, and
@@ -120,13 +120,13 @@ impl Structure {
     fn size_of(gp: &GroundProgram) -> (usize, usize, usize) {
         (
             gp.num_atoms(),
-            gp.rules.len(),
-            gp.rules.iter().map(|r| r.body.len()).sum(),
+            gp.rules().len(),
+            gp.rules().iter().map(|r| r.body.len()).sum(),
         )
     }
 
-    /// Whether it can be `gp`'s: a cheap test against the program having
-    /// been changed since, not a proof that it is.
+    /// Whether it can be `gp`'s: a cheap test, not a proof, that the
+    /// program kept it past no change ([`GroundProgram::structure`]).
     pub(super) fn fits(&self, gp: &GroundProgram) -> bool {
         self.size == Self::size_of(gp)
     }

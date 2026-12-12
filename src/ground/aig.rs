@@ -662,7 +662,7 @@ impl Sweep {
 /// their readers read the literal they were merged into.
 pub(crate) fn reduce(gp: &mut GroundProgram, structure: &Structure) -> bool {
     let derived = gp.num_derived();
-    let n = gp.atoms.len();
+    let n = gp.atoms().len();
     let mut kept = vec![false; n];
     for a in gp.named_atoms() {
         kept[a as usize] = true;
@@ -694,7 +694,7 @@ pub(crate) fn reduce(gp: &mut GroundProgram, structure: &Structure) -> bool {
     let sweeping = gates.iter().any(|&a| swept[a as usize]);
     let mut g = Graph::new(if sweeping { WORDS } else { 0 });
     let mut sweep = sweeping.then(|| {
-        let literals: u64 = gp.rules.iter().map(|r| r.body.len() as u64).sum();
+        let literals: u64 = gp.rules().iter().map(|r| r.body.len() as u64).sum();
         Sweep::new(&g, literals)
     });
     // Each atom's literal in the graph, built when first read; the atom
@@ -721,12 +721,12 @@ pub(crate) fn reduce(gp: &mut GroundProgram, structure: &Structure) -> bool {
         terms.clear();
         for &ri in &by_head[a as usize] {
             body.clear();
-            for &l in &gp.rules[ri].body {
+            for &l in &gp.rules()[ri].body {
                 let x = l.atom() as usize;
                 if lit[x] == NO {
                     // An input, or false.
                     debug_assert!(!gate[x], "gate {x} read before it is built");
-                    lit[x] = if gp.kinds[x] == AtomKind::Derived && by_head[x].is_empty() {
+                    lit[x] = if gp.kinds()[x] == AtomKind::Derived && by_head[x].is_empty() {
                         FALSE
                     } else {
                         let i = g.input();
@@ -822,17 +822,17 @@ pub(crate) fn reduce(gp: &mut GroundProgram, structure: &Structure) -> bool {
 /// several atoms.
 fn swept_atoms(gp: &GroundProgram, structure: &Structure, in_set: &[bool]) -> Vec<bool> {
     let mut facts_of: FxHashMap<(&str, usize), usize> = FxHashMap::default();
-    for (a, kind) in gp.kinds.iter().enumerate() {
+    for (a, kind) in gp.kinds().iter().enumerate() {
         if matches!(kind, AtomKind::Fact(_)) {
-            *facts_of.entry(gp.atoms[a].signature()).or_default() += 1;
+            *facts_of.entry(gp.atoms()[a].signature()).or_default() += 1;
         }
     }
     let recursive = deps::recursive_predicates(gp);
-    (0..gp.atoms.len())
+    (0..gp.atoms().len())
         .map(|a| {
             !in_set[a]
                 && match structure.predicate_of[a] {
-                    usize::MAX => facts_of.get(&gp.atoms[a].signature()) == Some(&1),
+                    usize::MAX => facts_of.get(&gp.atoms()[a].signature()) == Some(&1),
                     p => structure.atoms_of[p] == 1 || recursive[a],
                 }
         })
@@ -865,10 +865,10 @@ fn may_merge(
     // A signature complemented where its first bit is set, so that a
     // function and its complement are one key.
     let key = |s: &[u64; WORDS]| s.map(|w| w ^ 0u64.wrapping_sub(s[0] & 1));
-    let mut sim = vec![[0u64; WORDS]; gp.atoms.len()];
+    let mut sim = vec![[0u64; WORDS]; gp.atoms().len()];
     let mut seen: FxHashSet<[u64; WORDS]> = FxHashSet::default();
     for (a, s) in sim.iter_mut().enumerate() {
-        if !gate[a] && (gp.kinds[a] != AtomKind::Derived || !by_head[a].is_empty()) {
+        if !gate[a] && (gp.kinds()[a] != AtomKind::Derived || !by_head[a].is_empty()) {
             *s = std::array::from_fn(|w| Graph::random(w, a));
             seen.insert(key(s));
         }
@@ -877,7 +877,7 @@ fn may_merge(
         let mut s = [0u64; WORDS];
         for &ri in &by_head[a as usize] {
             let mut t = [!0u64; WORDS];
-            for &l in &gp.rules[ri].body {
+            for &l in &gp.rules()[ri].body {
                 let flip = 0u64.wrapping_sub(u64::from(!l.is_positive()));
                 let v = &sim[l.atom() as usize];
                 for w in 0..WORDS {
@@ -910,22 +910,24 @@ fn rewrite(gp: &mut GroundProgram, into: &[GLit], fixed: &[Option<bool>]) {
         let t = into[l.atom() as usize];
         if l.is_positive() { t } else { t.negated() }
     };
-    gp.rules
-        .retain(|r| into[r.head as usize] == GLit::Pos(r.head) && fixed[r.head as usize].is_none());
+    gp.retain_rules(|r| {
+        into[r.head as usize] == GLit::Pos(r.head) && fixed[r.head as usize].is_none()
+    });
     for (a, v) in fixed.iter().enumerate() {
         if *v == Some(true) {
-            gp.rules.push(GroundRule::new(a as AtomId, Vec::new()));
+            gp.rules_mut()
+                .push(GroundRule::new(a as AtomId, Vec::new()));
         }
     }
-    let mut changed = vec![false; gp.atoms.len()];
-    for r in &gp.rules {
+    let mut changed = vec![false; gp.atoms().len()];
+    for r in gp.rules() {
         if r.body.iter().any(|&l| to(l) != l) {
             changed[r.head as usize] = true;
         }
     }
     let mut lits = FxHashSet::default();
     let mut rules = FxHashSet::default();
-    gp.rules.retain_mut(|r| {
+    gp.rules_mut().retain_mut(|r| {
         if !changed[r.head as usize] {
             return true;
         }

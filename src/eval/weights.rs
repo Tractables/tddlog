@@ -33,7 +33,7 @@ impl Probabilities {
         let mut pos = vec![0.5; num_vars as usize + 1];
         let mut neg = vec![0.5; num_vars as usize + 1];
         let mut one = vec![1.0; num_vars as usize + 1];
-        for (a, k) in gp.kinds.iter().enumerate() {
+        for (a, k) in gp.kinds().iter().enumerate() {
             if let AtomKind::Fact(p) = k
                 && let Some(v) = var_of[a]
             {

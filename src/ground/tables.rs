@@ -71,7 +71,7 @@ impl Tables {
             stamp: vec![0; n],
         };
         let mut readers_table = vec![Self::NO_READER; n];
-        for r in &gp.rules {
+        for r in gp.rules() {
             let t = tables.of(r.head);
             for l in &r.body {
                 let seen = &mut readers_table[l.atom() as usize];
@@ -275,9 +275,9 @@ impl Tables {
         let by_head = &self.structure.by_head;
         let push_body = |a: usize, stack: &mut Vec<usize>| {
             for &ri in &by_head[a] {
-                for l in &gp.rules[ri].body {
+                for l in &gp.rules()[ri].body {
                     let b = l.atom() as usize;
-                    if gp.kinds[b] == AtomKind::Derived {
+                    if gp.kinds()[b] == AtomKind::Derived {
                         stack.push(b);
                     }
                 }

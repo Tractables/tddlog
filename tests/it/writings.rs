@@ -345,9 +345,9 @@ fn a_table_written_as_rules_reads_its_switches_not_its_values() {
     // none reads `c(1)`'s switch alone.
     let gp = common::ground(&rules(), Rows::Apart, false);
     assert!(gp.stats.unfolded > 0, "{gp}");
-    for r in &gp.rules {
+    for r in gp.rules() {
         for l in &r.body {
-            let atom = &gp.atoms[l.atom() as usize];
+            let atom = &gp.atoms()[l.atom() as usize];
             assert!(
                 !(matches!(l, GLit::Neg(_))
                     && matches!(&*atom.name, "b" | "c")
@@ -493,14 +493,14 @@ fn a_noisy_or_written_as_rules_reads_each_parent_once() {
     // Ground as its noisy-or, f's rules read one root each, g's too, and
     // h's rows read both of its parents.
     let gp = common::ground_as_written(&noisy_rules(), Rows::Apart, false);
-    let name = |l: &GLit| gp.atoms[l.atom() as usize].name.to_string();
-    for r in &gp.rules {
+    let name = |l: &GLit| gp.atoms()[l.atom() as usize].name.to_string();
+    for r in gp.rules() {
         let roots = r
             .body
             .iter()
             .filter(|l| matches!(&*name(l), "a" | "b" | "c"))
             .count();
-        match &*gp.atoms[r.head as usize].name {
+        match &*gp.atoms()[r.head as usize].name {
             "f" | "g" => assert!(roots <= 1, "{gp}"),
             "h" => assert_eq!(roots, 2, "{gp}"),
             _ => {}
@@ -675,13 +675,13 @@ fn a_network_written_over_bits_is_ground_over_its_values() {
         let bit = |name: &str| {
             !name.contains('$') && ["b_b", "c_b", "f_b"].iter().any(|b| name.starts_with(b))
         };
-        for r in &gp.rules {
+        for r in gp.rules() {
             for l in &r.body {
-                let name = &gp.atoms[l.atom() as usize].name;
+                let name = &gp.atoms()[l.atom() as usize].name;
                 assert!(
                     !bit(name),
                     "{writing}: {} reads {name}: {gp}",
-                    gp.atoms[r.head as usize]
+                    gp.atoms()[r.head as usize]
                 );
             }
         }
@@ -1385,8 +1385,8 @@ fn a_program_read_back_from_its_ground_form_grounds_as_it() {
     assert!(ground_form.contains("'$c_r_"), "{ground_form}");
     let again = tddlog::rewritten(&ground_form, &options).unwrap();
     assert_eq!(
-        (again.num_atoms(), again.rules.len()),
-        (printed.num_atoms(), printed.rules.len()),
+        (again.num_atoms(), again.rules().len()),
+        (printed.num_atoms(), printed.rules().len()),
         "{again}"
     );
     let expected: Vec<(&str, f64)> = ["l(0)", "l(1)", "r(2)", "s"]

@@ -229,7 +229,7 @@ fn three_readers() -> (String, [(&'static str, f64); 4]) {
 /// a shape no mirror of the others' makes.
 fn readers_vtree(gp: &crate::ground::GroundProgram, inside: bool) -> String {
     let facts = crate::vtree::facts_in_order(gp);
-    let name = |a: u32| gp.atoms[a as usize].to_string();
+    let name = |a: u32| gp.atoms()[a as usize].to_string();
     let copy_of_x = |a: u32, reader: &str| {
         name(a).starts_with("'$v'('x(") && name(a).ends_with(&format!("'{reader}(t)')"))
     };

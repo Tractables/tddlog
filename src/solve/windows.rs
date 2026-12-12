@@ -89,14 +89,14 @@ impl Windows {
     pub(super) fn of(gp: &GroundProgram, bounds: &WindowBounds) -> Option<Windows> {
         if !gp.encoding.is_empty()
             || gp.stats.decisions.is_some()
-            || gp.rules.len() < bounds.rules.saturating_mul(2)
+            || gp.rules().len() < bounds.rules.saturating_mul(2)
         {
             return None;
         }
         let (order, at, boundaries, last) = window_profile(gp);
         // The rules that read back across each position.
         let mut back = vec![0isize; order.len() + 1];
-        for r in &gp.rules {
+        for r in gp.rules() {
             let h = at[r.head as usize] as usize;
             let far = r.body.iter().map(|l| at[l.atom() as usize] as usize).max();
             if let Some(far) = far.filter(|&f| f > h) {
@@ -114,7 +114,7 @@ impl Windows {
             let b = boundaries[i];
             b.width <= bounds.widest
                 && back[b.after] == 0
-                && gp.rules.len() - b.rules >= bounds.rules
+                && gp.rules().len() - b.rules >= bounds.rules
         };
         let opens = |i, m| (m >= bounds.rules && fits(i)).then_some(2 * bounds.rules);
         let found = cut_search(&boundaries, opens, fits);
@@ -141,7 +141,7 @@ impl Windows {
         }
         let count = cuts.len() + 1;
         let mut rules = vec![Vec::new(); count];
-        for (ri, r) in gp.rules.iter().enumerate() {
+        for (ri, r) in gp.rules().iter().enumerate() {
             rules[window_of(at[r.head as usize])].push(ri as u32);
         }
         // An impossible atom's query or observation goes with the first
@@ -218,18 +218,22 @@ impl Windows {
                     as AtomId
             }
         };
-        let mut part = GroundProgram::default();
-        part.atoms = (incoming.iter().chain(&self.order[start..end]))
-            .map(|&a| gp.atoms[a as usize].clone())
+        let atoms = (incoming.iter().chain(&self.order[start..end]))
+            .map(|&a| gp.atoms()[a as usize].clone())
             .collect();
-        part.kinds = incoming
+        let kinds = incoming
             .iter()
             .map(|_| AtomKind::Derived)
-            .chain(self.order[start..end].iter().map(|&a| gp.kinds[a as usize]))
+            .chain(
+                self.order[start..end]
+                    .iter()
+                    .map(|&a| gp.kinds()[a as usize]),
+            )
             .collect();
+        let mut part = GroundProgram::new(atoms, kinds, Vec::new());
         read_message(&mut part, j, incoming.len(), message);
-        part.rules.extend(self.rules[j].iter().map(|&ri| {
-            let r = &gp.rules[ri as usize];
+        part.rules_mut().extend(self.rules[j].iter().map(|&ri| {
+            let r = &gp.rules()[ri as usize];
             GroundRule {
                 head: local(r.head),
                 body: r
@@ -269,9 +273,9 @@ impl Windows {
             let body = (outgoing.iter().enumerate())
                 .map(|(i, &f)| GLit::new(f, k >> i & 1 == 1))
                 .collect();
-            part.rules.push(GroundRule::new(row, body));
+            part.rules_mut().push(GroundRule::new(row, body));
             part.queries
-                .push((part.atoms[row as usize].clone(), Some(row), true));
+                .push((part.atoms()[row as usize].clone(), Some(row), true));
         }
         part.weight = weight;
         (ground::window(gp, part), places)
@@ -280,12 +284,11 @@ impl Windows {
 
 /// A new atom of `part` named `name(j, k)`, of kind `kind`.
 fn new_atom(part: &mut GroundProgram, name: &str, j: usize, k: usize, kind: AtomKind) -> AtomId {
-    part.atoms.push(Atom::new(
-        name,
-        vec![Term::Int(j as i64), Term::Int(k as i64)],
-    ));
-    part.kinds.push(kind);
-    (part.atoms.len() - 1) as AtomId
+    part.push_atom(
+        Atom::new(name, vec![Term::Int(j as i64), Term::Int(k as i64)]),
+        kind,
+    );
+    (part.atoms().len() - 1) as AtomId
 }
 
 /// The `w` atoms of window `j`'s incoming frontier, its first atoms,
@@ -307,7 +310,7 @@ fn read_message(part: &mut GroundProgram, j: usize, w: usize, message: &[Count])
             .iter()
             .all(|&(x, k)| x.is_normal() || message[k].is_zero())
         {
-            part.kinds[0] = AtomKind::Fact(Prob { p, not });
+            part.kinds_mut()[0] = AtomKind::Fact(Prob { p, not });
             return;
         }
     }
@@ -328,9 +331,10 @@ fn read_message(part: &mut GroundProgram, j: usize, w: usize, message: &[Count])
     for (t, (&k, &(p, not))) in rows.iter().zip(&weights).enumerate() {
         let switch = switch(part, j, t, p, not);
         let row = new_atom(part, MESSAGE_ROW, j, t, AtomKind::Derived);
-        (part.rules).push(GroundRule::link(row, &mut before, Some(switch)));
+        part.rules_mut()
+            .push(GroundRule::link(row, &mut before, Some(switch)));
         for i in (0..w).filter(|i| k >> i & 1 == 1) {
-            part.rules
+            part.rules_mut()
                 .push(GroundRule::new(i as AtomId, vec![GLit::Pos(row)]));
         }
     }
@@ -358,7 +362,7 @@ fn switch(part: &mut GroundProgram, j: usize, t: usize, p: Count, not: f64) -> A
         } else {
             (-FACTOR as f64).exp2()
         };
-        let k = part.atoms.len();
+        let k = part.atoms().len();
         let fact = new_atom(
             part,
             FACTORS,
@@ -372,6 +376,6 @@ fn switch(part: &mut GroundProgram, j: usize, t: usize, p: Count, not: f64) -> A
         }
         rest = rest.shifted(FACTOR);
     }
-    part.rules.push(GroundRule::new(switch, body));
+    part.rules_mut().push(GroundRule::new(switch, body));
     switch
 }

@@ -335,7 +335,7 @@ fn decision_names_the_contexts_and_values_of_a_mux_tree() {
         .encoding
         .indicators
         .iter()
-        .map(|i| run.ground.atoms[i.atom as usize].to_string())
+        .map(|i| run.ground.atoms()[i.atom as usize].to_string())
         .collect();
     let contexts = named.iter().filter(|a| a.contains("$cx")).count();
     assert!(contexts >= 7, "{named:?}");
@@ -959,7 +959,7 @@ fn decision_names_what_its_trees_readers_read_beside_it() {
             .encoding
             .indicators
             .iter()
-            .map(|i| run.ground.atoms[i.atom as usize].to_string())
+            .map(|i| run.ground.atoms()[i.atom as usize].to_string())
             .collect();
         assert!(
             named.contains(&format!("g{any}")),
@@ -985,7 +985,7 @@ fn decision_names_nothing_beside_its_tree_that_shares_a_cone() {
             .encoding
             .indicators
             .iter()
-            .map(|i| run.ground.atoms[i.atom as usize].to_string())
+            .map(|i| run.ground.atoms()[i.atom as usize].to_string())
             .collect();
         for q in &circuit.queries {
             assert!(

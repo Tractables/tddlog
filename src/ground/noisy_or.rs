@@ -307,7 +307,7 @@ pub(super) fn observe(gp: &mut GroundProgram, evidence: &[(Atom, bool)]) {
         .map(|((a, _), _)| a)
         .collect();
     let mut id: FxHashMap<&Atom, AtomId> = FxHashMap::default();
-    for (i, a) in gp.atoms.iter().enumerate() {
+    for (i, a) in gp.atoms().iter().enumerate() {
         if moved.contains(a) {
             id.insert(a, i as AtomId);
         }
@@ -622,7 +622,7 @@ pub(super) fn rows_as_noisy_ors(gp: &mut GroundProgram) -> usize {
     // How many literals read each atom, a named atom counted as read
     // twice: a fact read once and named by nothing is a row's own.
     let mut reads = vec![0u8; n];
-    for l in gp.rules.iter().flat_map(|r| &r.body) {
+    for l in gp.rules().iter().flat_map(|r| &r.body) {
         let k = &mut reads[l.atom() as usize];
         *k = k.saturating_add(1);
     }
@@ -659,7 +659,7 @@ pub(super) fn rows_as_noisy_ors(gp: &mut GroundProgram) -> usize {
     if found.is_empty() {
         return 0;
     }
-    let mut dropped = vec![false; gp.rules.len()];
+    let mut dropped = vec![false; gp.rules().len()];
     let mut written = Vec::new();
     for (x, (parents, dist), f) in &found {
         for &ri in &by_head[*x as usize] {
@@ -667,12 +667,13 @@ pub(super) fn rows_as_noisy_ors(gp: &mut GroundProgram) -> usize {
         }
         let fact = |gp: &mut GroundProgram, w: Prob| {
             let k = gp.num_atoms() as i64;
-            let name = &gp.atoms[*x as usize];
+            let name = &gp.atoms()[*x as usize];
             let mut args = name.args.as_slice().to_vec();
             args.push(Term::Int(k));
-            gp.atoms
-                .push(Atom::new(format!("{}$noisy_or", name.name), args));
-            gp.kinds.push(AtomKind::Fact(w));
+            gp.push_atom(
+                Atom::new(format!("{}$noisy_or", name.name), args),
+                AtomKind::Fact(w),
+            );
             k as AtomId
         };
         // The leak, `x` where it is likeliest absent; each parent at its
@@ -701,13 +702,7 @@ pub(super) fn rows_as_noisy_ors(gp: &mut GroundProgram) -> usize {
             written.push(GroundRule::new(*x, body));
         }
     }
-    let mut i = 0;
-    gp.rules.retain(|_| {
-        i += 1;
-        !dropped[i - 1]
-    });
-    gp.rules.extend(written);
-    gp.structure = std::sync::OnceLock::new();
+    gp.replace_rules(&dropped, FxHashMap::default(), written);
     found.len()
 }
 
@@ -722,7 +717,7 @@ fn one_atom_rows(
     rules: &[usize],
     own: &impl Fn(GLit) -> bool,
 ) -> Option<AtomTable> {
-    let mut parents: Vec<AtomId> = gp.rules[rules[0]]
+    let mut parents: Vec<AtomId> = gp.rules()[rules[0]]
         .body
         .iter()
         .filter(|&&l| !own(l))
@@ -740,14 +735,14 @@ fn one_atom_rows(
     let mut dist = vec![[1.0, 0.0]; 1 << m];
     let mut taken = vec![false; 1 << m];
     for &ri in rules {
-        if gp.rules[ri].pairs {
+        if gp.rules()[ri].pairs {
             return None;
         }
         let (mut key, mut seen) = (0usize, 0usize);
         let mut row = Prob::TRUE;
-        for &l in &gp.rules[ri].body {
+        for &l in &gp.rules()[ri].body {
             if own(l) {
-                let AtomKind::Fact(w) = gp.kinds[l.atom() as usize] else {
+                let AtomKind::Fact(w) = gp.kinds()[l.atom() as usize] else {
                     unreachable!("a row's own atom is a fact")
                 };
                 row = Prob::cube([row, w.literal(l.is_positive())]);
@@ -833,9 +828,9 @@ mod tests {
         if let Some(evidence) = &evidence {
             observe(&mut gp, evidence);
         }
-        assert_eq!(gp.atoms, rows.atoms, "atoms of\n{p}");
-        assert_eq!(gp.kinds, rows.kinds, "kinds of\n{p}");
-        assert_eq!(gp.rules, rows.rules, "rules of\n{p}");
+        assert_eq!(gp.atoms(), rows.atoms(), "atoms of\n{p}");
+        assert_eq!(gp.kinds(), rows.kinds(), "kinds of\n{p}");
+        assert_eq!(gp.rules(), rows.rules(), "rules of\n{p}");
         assert_eq!(gp.queries, rows.queries, "queries of\n{p}");
         assert_eq!(gp.evidence, rows.evidence, "evidence of\n{p}");
         Some((p, n))

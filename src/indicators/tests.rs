@@ -61,9 +61,9 @@ fn a_rewrite_refused_room_for_its_copies_gives_up() {
         let rewrite = super::introduce(&gp);
         GRANTS.set(None);
         match rewrite {
-            Err(_) => assert!(granted < 4, "refused with {granted} requests granted"),
+            Err(_) => assert!(granted < 3, "refused with {granted} requests granted"),
             Ok(rewrite) => {
-                assert_eq!(granted, 4, "the copies' requests");
+                assert_eq!(granted, 3, "the copies' requests");
                 assert_eq!(rewrite.to_string(), whole);
                 break;
             }
@@ -86,9 +86,9 @@ fn the_rewrite_holds_no_room_past_its_lists() {
     let rewrite = super::introduce(&gp).expect("rewrites");
     assert!(!rewrite.encoding.is_empty(), "the rewrite reads copies");
     let room = [
-        ("atoms", rewrite.atoms.capacity(), rewrite.atoms.len()),
-        ("kinds", rewrite.kinds.capacity(), rewrite.kinds.len()),
-        ("rules", rewrite.rules.capacity(), rewrite.rules.len()),
+        rewrite.room()[0],
+        rewrite.room()[1],
+        rewrite.room()[2],
         (
             "evidence",
             rewrite.evidence.capacity(),

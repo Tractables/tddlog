@@ -2714,11 +2714,10 @@ fn assemble_program(
     let order: Vec<AtomId> = order.into_iter().filter(|&a| named[a as usize]).collect();
     let mut gp = GroundProgram::default();
     let m = order.len();
-    if gp.atoms.try_reserve_exact(m).is_err() || gp.kinds.try_reserve_exact(m).is_err() {
+    if gp.try_reserve_atoms(m).is_err() {
         return Err(GroundError::OutOfMemory);
     }
     for &id in &order {
-        gp.atoms.push(g.display_atom(id));
         let (p, _) = &g.atoms[id as usize];
         // A fact's weights, those of its own or its switch predicate's.
         let weights = match (
@@ -2737,12 +2736,15 @@ fn assemble_program(
             ) => Some(flexible_weights(&g, id, *index, *heads, clause)?),
             (None, None) => None,
         };
-        gp.kinds.push(match weights {
-            Some(q) => AtomKind::Fact(q),
-            None => AtomKind::Derived,
-        });
+        gp.push_atom(
+            g.display_atom(id),
+            match weights {
+                Some(q) => AtomKind::Fact(q),
+                None => AtomKind::Derived,
+            },
+        );
     }
-    gp.rules = std::mem::take(&mut g.ground_rules);
+    *gp.rules_mut() = std::mem::take(&mut g.ground_rules);
     gp.queries = queries;
     gp.evidence = evidence;
     gp.stats.levels = keys;
@@ -2755,7 +2757,7 @@ fn assemble_program(
         }
         let new = |a: AtomId| new[a as usize];
         let sorted = order.is_sorted();
-        for r in &mut gp.rules {
+        for r in gp.rules_mut() {
             r.head = new(r.head);
             for l in &mut r.body {
                 *l = GLit::new(new(l.atom()), l.is_positive());

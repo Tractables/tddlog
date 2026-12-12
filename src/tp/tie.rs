@@ -168,7 +168,7 @@ pub(crate) fn ties(
             .filter(|&link| {
                 by_head[link as usize]
                     .iter()
-                    .map(|&ri| gp.rules[ri].clauses())
+                    .map(|&ri| gp.rules()[ri].clauses())
                     .sum::<usize>()
                     >= TIE_FROM
             })
@@ -176,7 +176,7 @@ pub(crate) fn ties(
                 let mut vars: Vec<VarId> = Vec::new();
                 for l in by_head[link as usize]
                     .iter()
-                    .flat_map(|&ri| &gp.rules[ri].body)
+                    .flat_map(|&ri| &gp.rules()[ri].body)
                 {
                     let v = var_of[l.atom() as usize].expect("a link reads facts alone");
                     if std::mem::replace(&mut gathered[v.0 as usize], link) != link {

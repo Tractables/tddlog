@@ -39,7 +39,7 @@ fn ground_as_written(source: &str) -> GroundProgram {
 }
 
 fn atom(gp: &GroundProgram, name: &str) -> usize {
-    gp.atoms
+    gp.atoms()
         .iter()
         .position(|a| a.to_string() == name)
         .unwrap_or_else(|| panic!("no atom {name}"))

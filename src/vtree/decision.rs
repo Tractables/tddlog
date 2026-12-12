@@ -147,7 +147,7 @@ impl<'a> Tree<'a> {
         let outside = self.cones_holding(|f| !self.in_tree[f]);
         let mut cut_of: Vec<bool> = vec![false; n];
         let mut cut: Vec<AtomId> = Vec::new();
-        for r in gp.rules.iter().filter(|r| outside[r.head as usize]) {
+        for r in gp.rules().iter().filter(|r| outside[r.head as usize]) {
             for l in &r.body {
                 let b = l.atom();
                 if !gp.is_fact(b) && !outside[b as usize] && !cut_of[b as usize] {
@@ -169,10 +169,11 @@ impl<'a> Tree<'a> {
         let mut out = gp.without_rules();
         let mut atom_of_context: Vec<AtomId> = vec![AtomId::MAX; contexts.len()];
         for &k in &named_contexts {
-            out.atoms
-                .push(Atom::new("$cx", vec![Term::Int(i64::from(k))]));
-            out.kinds.push(AtomKind::Derived);
-            atom_of_context[k as usize] = (out.atoms.len() - 1) as AtomId;
+            out.push_atom(
+                Atom::new("$cx", vec![Term::Int(i64::from(k))]),
+                AtomKind::Derived,
+            );
+            atom_of_context[k as usize] = (out.atoms().len() - 1) as AtomId;
         }
         let mut var_of: FxHashMap<AtomId, AtomId> = FxHashMap::default();
         let mut name_atom = |out: &mut GroundProgram, a: AtomId| -> AtomId {
@@ -199,12 +200,12 @@ impl<'a> Tree<'a> {
                 .into_iter()
                 .collect();
             body.push(decision[k as usize].expect("a named context's decision"));
-            out.rules
+            out.rules_mut()
                 .push(GroundRule::new(atom_of_context[k as usize], body));
         }
         let mut cube: Vec<GLit> = Vec::new();
-        let mut rules: Vec<GroundRule> = Vec::with_capacity(gp.rules.len());
-        for (ri, r) in gp.rules.iter().enumerate() {
+        let mut rules: Vec<GroundRule> = Vec::with_capacity(gp.rules().len());
+        for (ri, r) in gp.rules().iter().enumerate() {
             let mut body = r.body.clone();
             if let Some(c) = reads[ri] {
                 cube.clear();
@@ -236,11 +237,11 @@ impl<'a> Tree<'a> {
         let (above, cut_node) = self.place_names(
             &outside,
             &rules,
-            out.atoms.len(),
+            out.atoms().len(),
             (&named_contexts, &var_of_context),
             (&cut, &cut_var),
         );
-        out.rules.extend(rules);
+        out.rules_mut().extend(rules);
         out.encoding.segments = segments(out.encoding.indicators.len(), &cut_node, beside.len());
         let note = format!(
             "naming: {} contexts of the decisions, {} atoms of their tree, {} beside it",
@@ -317,7 +318,7 @@ impl<'a> Tree<'a> {
         for &a in deps.sccs.iter().flatten() {
             holds[a as usize] = deps.by_head[a as usize]
                 .iter()
-                .any(|&ri| gp.rules[ri].body.iter().any(|l| holds[l.atom() as usize]));
+                .any(|&ri| gp.rules()[ri].body.iter().any(|l| holds[l.atom() as usize]));
         }
         holds
     }
@@ -339,7 +340,7 @@ impl<'a> Tree<'a> {
         let n = gp.num_atoms();
         let mut beside_of: Vec<bool> = vec![false; n];
         let mut beside: Vec<AtomId> = Vec::new();
-        for r in gp.rules.iter().filter(|r| outside[r.head as usize]) {
+        for r in gp.rules().iter().filter(|r| outside[r.head as usize]) {
             if !r.body.iter().any(|l| cut_of[l.atom() as usize]) {
                 continue;
             }
@@ -371,7 +372,7 @@ impl<'a> Tree<'a> {
                         stack.extend(
                             deps.by_head[x as usize]
                                 .iter()
-                                .flat_map(|&ri| gp.rules[ri].body.iter().map(|l| l.atom())),
+                                .flat_map(|&ri| gp.rules()[ri].body.iter().map(|l| l.atom())),
                         );
                     }
                     o => {
@@ -409,10 +410,10 @@ impl<'a> Tree<'a> {
                 child.insert((p.unwrap_or(ROOT), l), k as u32);
             }
         }
-        let mut reads: Vec<Option<u32>> = vec![None; self.gp.rules.len()];
+        let mut reads: Vec<Option<u32>> = vec![None; self.gp.rules().len()];
         let mut used = vec![false; contexts.len()];
         let mut stack: Vec<u32> = Vec::new();
-        for (ri, r) in self.gp.rules.iter().enumerate() {
+        for (ri, r) in self.gp.rules().iter().enumerate() {
             let mut best: Option<u32> = None;
             stack.clear();
             stack.push(ROOT);
@@ -470,7 +471,7 @@ impl<'a> Tree<'a> {
         for &a in deps.sccs.iter().flatten() {
             held[a as usize] = deps.by_head[a as usize]
                 .iter()
-                .flat_map(|&ri| &gp.rules[ri].body)
+                .flat_map(|&ri| &gp.rules()[ri].body)
                 .fold(NOWHERE, |h, l| join(h, held[l.atom() as usize]));
         }
         // What each atom is read beside, its readers before it.
@@ -479,7 +480,7 @@ impl<'a> Tree<'a> {
         for &h in deps.sccs.iter().flatten().rev() {
             let up = beside[h as usize];
             for &ri in &deps.by_head[h as usize] {
-                let body = &gp.rules[ri].body;
+                let body = &gp.rules()[ri].body;
                 // `after[k]`: what the literals after the `k`-th hold.
                 after.clear();
                 after.resize(body.len() + 1, NOWHERE);
@@ -536,7 +537,7 @@ fn segments(indicators: usize, cut_node: &[usize], beside: usize) -> Vec<usize> 
 /// The facts of `gp` by name.
 fn facts_by_name(gp: &GroundProgram) -> FxHashMap<&Atom, AtomId> {
     gp.facts()
-        .map(|(a, _)| (&gp.atoms[a as usize], a))
+        .map(|(a, _)| (&gp.atoms()[a as usize], a))
         .collect()
 }
 

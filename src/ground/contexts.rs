@@ -41,7 +41,7 @@ use rustc_hash::FxHashSet;
 use crate::syntax::{Atom, Term};
 
 use super::tables::Tables;
-use super::{AtomId, AtomKind, GLit, GroundProgram, Prob, simplify};
+use super::{AtomId, AtomKind, GLit, GroundProgram, Prob};
 
 /// The name of the facts read in place of a choice's atoms.
 const NAME: &str = "$cx";
@@ -50,11 +50,11 @@ const NAME: &str = "$cx";
 /// contexts through a fact per reading rule, as described above, and
 /// drops the choice; `tables` are `gp`'s. Returns how many choices it read
 /// so; where it read any, the atoms are compacted
-/// ([`simplify::compact`]) and `tables` are `gp`'s no more.
+/// ([`GroundProgram::compact`]) and `tables` are `gp`'s no more.
 pub(super) fn choices(gp: &mut GroundProgram, tables: &mut Tables) -> usize {
     let n = gp.num_atoms();
     assert!(
-        gp.rules.iter().all(|r| !r.pairs),
+        gp.rules().iter().all(|r| !r.pairs),
         "choices in a program with rules of pairs"
     );
     let mut named = vec![false; n];
@@ -66,7 +66,7 @@ pub(super) fn choices(gp: &mut GroundProgram, tables: &mut Tables) -> usize {
     let nt = tables.sets().len() + n;
     let mut readers: Vec<Vec<usize>> = vec![Vec::new(); nt];
     let mut spoilt = vec![false; nt];
-    for (ri, r) in gp.rules.iter().enumerate() {
+    for (ri, r) in gp.rules().iter().enumerate() {
         let mut seen: Vec<usize> = Vec::new();
         for l in &r.body {
             if gp.is_fact(l.atom()) {
@@ -83,10 +83,10 @@ pub(super) fn choices(gp: &mut GroundProgram, tables: &mut Tables) -> usize {
     // The choices are decided on the program as it is and written after:
     // a rule is rewritten for one choice at most, since another's contexts
     // may clash through the atom the first replaces.
-    let mut taken = vec![false; gp.rules.len()];
+    let mut taken = vec![false; gp.rules().len()];
     // Per rule rewritten, the place of the atom it reads and its probability.
     let mut rewrites: Vec<(usize, usize, Prob)> = Vec::new();
-    let mut drop_rules = vec![false; gp.rules.len()];
+    let mut drop_rules = vec![false; gp.rules().len()];
     let mut read = 0;
     for t in (0..nt).filter(|&t| !spoilt[t] && !readers[t].is_empty()) {
         let rules = &readers[t];
@@ -100,7 +100,7 @@ pub(super) fn choices(gp: &mut GroundProgram, tables: &mut Tables) -> usize {
         let at: Vec<usize> = rules
             .iter()
             .map(|&ri| {
-                gp.rules[ri]
+                gp.rules()[ri]
                     .body
                     .iter()
                     .position(|l| !gp.is_fact(l.atom()) && tables.of(l.atom()) == t)
@@ -116,7 +116,7 @@ pub(super) fn choices(gp: &mut GroundProgram, tables: &mut Tables) -> usize {
             .iter()
             .zip(&at)
             .map(|(&ri, &k)| {
-                gp.rules[tables.by_head()[gp.rules[ri].body[k].atom() as usize][0]]
+                gp.rules()[tables.by_head()[gp.rules()[ri].body[k].atom() as usize][0]]
                     .body
                     .len()
                     - 1
@@ -127,7 +127,7 @@ pub(super) fn choices(gp: &mut GroundProgram, tables: &mut Tables) -> usize {
         }
         for (&ri, &k) in rules.iter().zip(&at) {
             taken[ri] = true;
-            rewrites.push((ri, k, probabilities[&gp.rules[ri].body[k].atom()]));
+            rewrites.push((ri, k, probabilities[&gp.rules()[ri].body[k].atom()]));
         }
         for m in tables.members(t) {
             for &mr in &tables.by_head()[m as usize] {
@@ -143,19 +143,20 @@ pub(super) fn choices(gp: &mut GroundProgram, tables: &mut Tables) -> usize {
         if p.p == 0.0 {
             drop_rules[ri] = true;
         } else if p.not == 0.0 {
-            gp.rules[ri].body.remove(k);
+            gp.rules_mut()[ri].body.remove(k);
         } else {
             let f = gp.num_atoms() as AtomId;
-            gp.atoms
-                .push(Atom::new(NAME, vec![Term::Int(gp.stats.contexts as i64)]));
-            gp.kinds.push(AtomKind::Fact(p));
+            gp.push_atom(
+                Atom::new(NAME, vec![Term::Int(gp.stats.contexts as i64)]),
+                AtomKind::Fact(p),
+            );
             gp.stats.contexts += 1;
-            gp.rules[ri].body[k] = GLit::Pos(f);
+            gp.rules_mut()[ri].body[k] = GLit::Pos(f);
         }
     }
     let mut dead = drop_rules.iter();
-    gp.rules.retain(|_| !*dead.next().unwrap());
-    simplify::compact(gp);
+    gp.retain_rules(|_| !*dead.next().unwrap());
+    gp.compact();
     read
 }
 
@@ -165,7 +166,7 @@ fn own_facts(gp: &GroundProgram, tables: &Tables, t: usize) -> usize {
     let mut own: FxHashSet<AtomId> = FxHashSet::default();
     for m in tables.members(t) {
         for &mr in &tables.by_head()[m as usize] {
-            own.extend(gp.rules[mr].body.iter().map(|l| l.atom()));
+            own.extend(gp.rules()[mr].body.iter().map(|l| l.atom()));
         }
     }
     own.len()
@@ -184,12 +185,12 @@ fn choice(
 ) -> Option<rustc_hash::FxHashMap<AtomId, Prob>> {
     let mut probabilities = rustc_hash::FxHashMap::default();
     for m in tables.members(t) {
-        if named[m as usize] || gp.kinds[m as usize] != AtomKind::Derived {
+        if named[m as usize] || gp.kinds()[m as usize] != AtomKind::Derived {
             return None;
         }
     }
     for &ri in readers {
-        for l in &gp.rules[ri].body {
+        for l in &gp.rules()[ri].body {
             let a = l.atom();
             if gp.is_fact(a) || tables.of(a) != t || probabilities.contains_key(&a) {
                 continue;
@@ -197,7 +198,7 @@ fn choice(
             let &[mr] = &tables.by_head()[a as usize] else {
                 return None;
             };
-            let mut body = gp.rules[mr].body.clone();
+            let mut body = gp.rules()[mr].body.clone();
             body.sort_unstable_by_key(|l| (l.atom(), l.is_positive()));
             body.dedup();
             let mut literals = Vec::with_capacity(body.len());
@@ -207,7 +208,7 @@ fn choice(
                 if tables.owner(gp, s) != Some(t) {
                     return None;
                 }
-                let AtomKind::Fact(q) = gp.kinds[s as usize] else {
+                let AtomKind::Fact(q) = gp.kinds()[s as usize] else {
                     return None;
                 };
                 clash |= body.get(j + 1).is_some_and(|m| m.atom() == s);
@@ -231,7 +232,7 @@ fn choice(
 /// place in `at`.
 fn exclusive(gp: &GroundProgram, tables: &Tables, readers: &[usize], at: &[usize]) -> bool {
     tables.exclusive(readers.len(), |i| {
-        let body = &gp.rules[readers[i]].body;
+        let body = &gp.rules()[readers[i]].body;
         body[..at[i]].iter().chain(&body[at[i] + 1..])
     })
 }
@@ -262,7 +263,7 @@ mod tests {
             evidence(e). query(k(0)). query(k(3)).";
         let gp = ground(source, true);
         assert_eq!(gp.stats.contexts, 4, "{gp}");
-        assert!(gp.atoms.iter().all(|a| a.name.as_ref() != "d"), "{gp}");
+        assert!(gp.atoms().iter().all(|a| a.name.as_ref() != "d"), "{gp}");
         assert_eq!(ground(source, false).stats.contexts, 0);
     }
 

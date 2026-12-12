@@ -5,8 +5,6 @@
 //! and the queries of cubes of facts that no layout reads
 //! ([`QueriedCubes`]).
 
-use std::sync::OnceLock;
-
 use super::deps::Deps;
 use super::{AtomId, GroundProgram, GroundRule};
 use crate::syntax::Atom;
@@ -50,7 +48,7 @@ pub(crate) fn nothing_to_order(gp: &GroundProgram) -> bool {
     let mut read = vec![false; gp.num_atoms()];
     for &a in core {
         for &r in &structure.by_head[a as usize] {
-            for l in &gp.rules[r].body {
+            for l in &gp.rules()[r].body {
                 read[l.atom() as usize] = true;
             }
         }
@@ -70,7 +68,7 @@ pub(crate) fn nothing_to_order(gp: &GroundProgram) -> bool {
 /// formula is a literal of the fact, and composing it adds no class.
 pub(crate) fn reads_facts_alone(gp: &GroundProgram) -> bool {
     let copy = copies(gp);
-    gp.rules.iter().all(|r| {
+    gp.rules().iter().all(|r| {
         r.body
             .iter()
             .all(|l| gp.is_fact(l.atom()) || copy[l.atom() as usize])
@@ -103,7 +101,7 @@ fn copies(gp: &GroundProgram) -> Vec<bool> {
 /// query asks.
 pub(crate) fn observed_false_alone(gp: &GroundProgram) -> Vec<bool> {
     let mut read = vec![false; gp.num_atoms()];
-    for r in &gp.rules {
+    for r in gp.rules() {
         for l in &r.body {
             read[l.atom() as usize] = true;
         }
@@ -159,7 +157,7 @@ pub(crate) fn queried_cubes(gp: &GroundProgram) -> Vec<bool> {
     let mut cube: Vec<bool> = (0..n)
         .map(|a| match &by_head[a] {
             [ri] => {
-                let r = &gp.rules[*ri];
+                let r = &gp.rules()[*ri];
                 r.body.len() > 1
                     && !r.pairs
                     && r.body.iter().all(|l| {
@@ -189,8 +187,8 @@ pub(crate) fn queried_cubes(gp: &GroundProgram) -> Vec<bool> {
         (query[a] || !readers[a].is_empty())
             && readers[a]
                 .iter()
-                .all(|&ri| cube[gp.rules[ri as usize].head as usize])
-            && gp.rules[by_head[a][0]]
+                .all(|&ri| cube[gp.rules()[ri as usize].head as usize])
+            && gp.rules()[by_head[a][0]]
                 .body
                 .iter()
                 .all(|l| !derived(l.atom()) || cube[l.atom() as usize])
@@ -200,8 +198,8 @@ pub(crate) fn queried_cubes(gp: &GroundProgram) -> Vec<bool> {
         cube[a] = false;
     }
     while let Some(x) = left.pop() {
-        let heads = readers[x].iter().map(|&ri| gp.rules[ri as usize].head);
-        let body = gp.rules[by_head[x][0]].body.iter().map(|l| l.atom());
+        let heads = readers[x].iter().map(|&ri| gp.rules()[ri as usize].head);
+        let body = gp.rules()[by_head[x][0]].body.iter().map(|l| l.atom());
         for y in heads.chain(body) {
             let y = y as usize;
             if cube[y] && !stays(y, &cube) {
@@ -239,7 +237,7 @@ impl QueriedCubes {
             return None;
         }
         let (rules, kept) = gp
-            .rules
+            .rules()
             .iter()
             .cloned()
             .partition(|r| cube[r.head as usize]);
@@ -248,7 +246,7 @@ impl QueriedCubes {
             .map(|q| asks(q.1).then(|| q.clone()))
             .collect();
         let mut model = gp.without_rules();
-        model.rules = kept;
+        *model.rules_mut() = kept;
         model.queries.retain(|q| !asks(q.1));
         let Deps { by_head, sccs } = Deps::of(&model);
         let sccs = (sccs.into_iter())
@@ -273,8 +271,7 @@ impl QueriedCubes {
             })
             .collect();
         debug_assert!(kept.next().is_none(), "a layout added a query");
-        p.rules.extend(self.rules.iter().cloned());
-        p.structure = OnceLock::new();
+        p.rules_mut().extend(self.rules.iter().cloned());
         p
     }
 }

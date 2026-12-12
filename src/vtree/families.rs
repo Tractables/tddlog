@@ -114,7 +114,7 @@ fn row_body<'a>(
     row_kind: &[u8],
     ri: usize,
 ) -> Option<(&'a [GLit], Option<AtomId>)> {
-    let r = &gp.rules[ri];
+    let r = &gp.rules()[ri];
     match row_kind[ri] {
         ROW => Some((&r.body, None)),
         CLAUSE_ROW => Some((&r.body, Some(r.head))),
@@ -475,7 +475,7 @@ impl Roles {
             .copied()
             .filter(|&k| {
                 by_head[k as usize].iter().all(|&ri| {
-                    let body = &gp.rules[ri].body;
+                    let body = &gp.rules()[ri].body;
                     body.len() == 1 && body[0].is_positive() && indicator[body[0].atom() as usize]
                 })
             })
@@ -498,7 +498,7 @@ impl Roles {
         // a group's rules twice, and would search a link's rule for its copy
         // each time.
         let row_kind: Vec<u8> = gp
-            .rules
+            .rules()
             .iter()
             .map(|r| {
                 if !is_link[r.head as usize] {
@@ -556,7 +556,7 @@ fn coded_values(
         .filter(|&(k, c)| {
             let rules = &by_head[k as usize];
             rules.len() == 1
-                && gp.rules[rules[0]]
+                && gp.rules()[rules[0]]
                     .body
                     .iter()
                     .all(|l| bit_copied.get(&l.atom()).is_some_and(|b| code_of[b] == c))
@@ -623,7 +623,7 @@ impl Cones {
         atom_ends.push(0);
         // A cone stops at the copies it reads, so the cones' rules come to
         // about the program's: the list is allocated at that size.
-        let mut rules: Vec<usize> = Vec::with_capacity(gp.rules.len());
+        let mut rules: Vec<usize> = Vec::with_capacity(gp.rules().len());
         let mut rule_ends: Vec<usize> = Vec::with_capacity(roots.len() + 1);
         rule_ends.push(0);
         let mut stack: Vec<AtomId> = Vec::new();
@@ -666,7 +666,7 @@ impl Cones {
                     links.extend(
                         by_head[a as usize]
                             .iter()
-                            .flat_map(|&ri| &gp.rules[ri].body)
+                            .flat_map(|&ri| &gp.rules()[ri].body)
                             .map(|l| roles.link_of[l.atom() as usize]),
                     );
                     continue;
@@ -683,7 +683,7 @@ impl Cones {
                 for &ri in &by_head[a as usize] {
                     rules.try_reserve(1)?;
                     rules.push(ri);
-                    for l in &gp.rules[ri].body {
+                    for l in &gp.rules()[ri].body {
                         let b = l.atom();
                         if stamp[b as usize] == i as u32 {
                             continue;
@@ -700,7 +700,7 @@ impl Cones {
             }
             if let Some(c) = code
                 && !rules[rules_from..].iter().any(|&ri| {
-                    gp.rules[ri]
+                    gp.rules()[ri]
                         .body
                         .iter()
                         .any(|l| value_code.get(&l.atom()) == Some(&c))
@@ -759,7 +759,7 @@ impl Hubs {
         let num_atoms = gp.num_atoms();
         let mut first_reader = vec![AtomId::MAX; num_atoms];
         let mut hub = vec![false; num_atoms];
-        for r in &gp.rules {
+        for r in gp.rules() {
             let head = roles.defines[r.head as usize];
             if head == AtomId::MAX {
                 continue;
@@ -780,7 +780,7 @@ impl Hubs {
         let mut class: Vec<usize> = Vec::new();
         if hub.contains(&true) {
             class = (0..num_atoms).collect();
-            for r in &gp.rules {
+            for r in gp.rules() {
                 let mut read = r.body.iter().map(|l| l.atom() as usize).filter(|&b| hub[b]);
                 if let Some(first) = read.next() {
                     for b in read {
@@ -880,7 +880,7 @@ impl Grouping {
             let head = cones
                 .rules_of(walk[i])
                 .iter()
-                .map(|&ri| roles.defines[gp.rules[ri].head as usize])
+                .map(|&ri| roles.defines[gp.rules()[ri].head as usize])
                 .min()
                 .unwrap_or(AtomId::MAX);
             let g = find(&mut parent, i);
@@ -983,9 +983,9 @@ impl Members {
         // gathered as pairs, and the pairs taken in the order of their
         // rules list each group's rules in order without a sort.
         let mut groups: Vec<(Vec<AtomId>, Vec<AtomId>)> = vec![(Vec::new(), Vec::new()); *count];
-        let mut rule_groups: Vec<(usize, usize)> = Vec::with_capacity(gp.rules.len());
+        let mut rule_groups: Vec<(usize, usize)> = Vec::with_capacity(gp.rules().len());
         let mut last_group = vec![usize::MAX; num_atoms];
-        let mut last_group_of_rule = vec![usize::MAX; gp.rules.len()];
+        let mut last_group_of_rule = vec![usize::MAX; gp.rules().len()];
         let mut hub_group = vec![usize::MAX; num_atoms];
         let mut class_group = vec![usize::MAX; hubs.class.len()];
         let mut hub_readers: Vec<Vec<usize>> = Vec::new();
@@ -1038,7 +1038,7 @@ impl Members {
             readers.sort_unstable();
             readers.dedup();
         }
-        let group_rules = rules_by_group(gp.rules.len(), groups.len(), &rule_groups);
+        let group_rules = rules_by_group(gp.rules().len(), groups.len(), &rule_groups);
         for (vars, facts) in &mut groups {
             vars.sort_unstable();
             vars.dedup();
@@ -1132,7 +1132,7 @@ fn order_facts(
     // where it differs.
     let mut last_key: Vec<GLit> = Vec::new();
     let mut last = NO_CONTEXT;
-    for r in &gp.rules {
+    for r in gp.rules() {
         // Only a rule that reads a fact without a context yet gives one: the
         // other values of a row read its switches again. Its key is read
         // at the first such fact.
@@ -1740,7 +1740,7 @@ impl Blocks {
                 }
             };
             before = Some((x, i));
-            row_heads.push((i, gp.rules[ri].head));
+            row_heads.push((i, gp.rules()[ri].head));
             row_hubs.extend(hubs.iter().map(|&h| (i, h)));
         }
         // A stable sort keeps each row's heads in the order they were read.
@@ -1836,7 +1836,7 @@ fn scope(gp: &GroundProgram, groups: &Groups, branches: &[Vec<Branch>]) -> (Scop
     let mut link_done = vec![usize::MAX; num_atoms];
     for (g, rules) in groups.group_rules.iter().enumerate() {
         for &ri in rules {
-            let head = gp.rules[ri].head;
+            let head = gp.rules()[ri].head;
             if groups.is_clause[head as usize] {
                 if link_done[head as usize] == g {
                     continue;

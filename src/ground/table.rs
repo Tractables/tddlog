@@ -389,9 +389,7 @@ impl<'a> Shape<'a> {
             heads += s.clause.heads.len();
             deterministic += usize::from(!probabilistic(s.clause));
         }
-        gp.atoms.reserve_exact(2 * heads);
-        gp.kinds.reserve_exact(2 * heads);
-        gp.rules.reserve_exact(heads);
+        gp.reserve(2 * heads, heads);
         // The derived atoms by predicate and arguments, in one map rather
         // than one per predicate, which a network of many small tables
         // would allocate and grow one by one.
@@ -436,8 +434,8 @@ impl<'a> Shape<'a> {
                     body.sort_unstable();
                     body.dedup();
                     let rule = GroundRule::new(h, body);
-                    if kept.keep(&gp.rules, &rule) {
-                        gp.rules.push(rule);
+                    if kept.keep(gp.rules(), &rule) {
+                        gp.rules_mut().push(rule);
                     }
                     continue;
                 }
@@ -445,12 +443,14 @@ impl<'a> Shape<'a> {
                     .expect("a row's probabilities sum to one at most");
                 switches.clear();
                 for (i, (h, &q)) in clause.heads.iter().zip(&qs).enumerate() {
-                    let switch = gp.atoms.len() as AtomId;
-                    gp.atoms.push(Atom::new(
-                        switch_name(&mut name, &prefix, self.names[x], group, i),
-                        Vec::new(),
-                    ));
-                    gp.kinds.push(AtomKind::Fact(q));
+                    let switch = gp.atoms().len() as AtomId;
+                    gp.push_atom(
+                        Atom::new(
+                            switch_name(&mut name, &prefix, self.names[x], group, i),
+                            Vec::new(),
+                        ),
+                        AtomKind::Fact(q),
+                    );
                     switches.push(switch);
                     let h = number(&mut gp, &mut ids, x, &h.atom);
                     // The head's switch, and the switches of the heads before
@@ -461,7 +461,7 @@ impl<'a> Shape<'a> {
                     body.extend_from_slice(&parents);
                     body.sort_unstable();
                     body.dedup();
-                    gp.rules.push(GroundRule::new(h, body));
+                    gp.rules_mut().push(GroundRule::new(h, body));
                 }
             }
         }
@@ -491,7 +491,7 @@ impl<'a> Shape<'a> {
         qs: &mut Vec<Prob>,
     ) {
         for s in self.clauses(x) {
-            let next = gp.atoms.len();
+            let next = gp.atoms().len();
             let h = number(gp, ids, x, &s.clause.heads[0].atom);
             let new = h as usize == next;
             let q = probabilistic(s.clause).then(|| {
@@ -499,7 +499,7 @@ impl<'a> Shape<'a> {
                     .expect("a row's probabilities sum to one at most");
                 qs[0]
             });
-            let kind = &mut gp.kinds[h as usize];
+            let kind = &mut gp.kinds_mut()[h as usize];
             match (q, *kind) {
                 (Some(q), AtomKind::Fact(w)) => *kind = AtomKind::Fact(w.either(q)),
                 (Some(q), AtomKind::Derived) if new => *kind = AtomKind::Fact(q),
@@ -507,7 +507,7 @@ impl<'a> Shape<'a> {
                 (_, AtomKind::Derived) if !new => {}
                 (_, _) => {
                     *kind = AtomKind::Derived;
-                    gp.rules.push(GroundRule::new(h, Vec::new()));
+                    gp.rules_mut().push(GroundRule::new(h, Vec::new()));
                 }
             }
         }
@@ -522,11 +522,10 @@ fn number<'a>(
     x: usize,
     atom: &'a Atom,
 ) -> AtomId {
-    let next = gp.atoms.len() as AtomId;
+    let next = gp.atoms().len() as AtomId;
     let id = *ids.entry((x, atom.args.as_slice())).or_insert(next);
     if id == next {
-        gp.atoms.push(atom.clone());
-        gp.kinds.push(AtomKind::Derived);
+        gp.push_atom(atom.clone(), AtomKind::Derived);
     }
     id
 }
@@ -549,9 +548,9 @@ mod tests {
     }
 
     fn assert_same(what: &str, generic: &GroundProgram, rows: &GroundProgram) {
-        assert_eq!(generic.atoms, rows.atoms, "{what}: atoms");
-        assert_eq!(generic.kinds, rows.kinds, "{what}: kinds");
-        assert_eq!(generic.rules, rows.rules, "{what}: rules");
+        assert_eq!(generic.atoms(), rows.atoms(), "{what}: atoms");
+        assert_eq!(generic.kinds(), rows.kinds(), "{what}: kinds");
+        assert_eq!(generic.rules(), rows.rules(), "{what}: rules");
         assert_eq!(generic.queries, rows.queries, "{what}: queries");
         assert_eq!(generic.evidence, rows.evidence, "{what}: evidence");
         assert!(rows.encoding.is_empty() && rows.stats.from_bound_end.is_empty());

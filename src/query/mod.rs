@@ -1130,7 +1130,12 @@ mod tests {
     #[test]
     fn the_walk_takes_the_formulas_it_reads_last() {
         let gp = ground(TAKEN_SOURCE);
-        let id = |name: &str| gp.atoms.iter().position(|a| a.to_string() == name).unwrap();
+        let id = |name: &str| {
+            gp.atoms()
+                .iter()
+                .position(|a| a.to_string() == name)
+                .unwrap()
+        };
         for form in [Formulation::Primal, Formulation::Dual] {
             for projection in [Projection::Off, Projection::default()] {
                 let (
@@ -1185,7 +1190,12 @@ mod tests {
             },
         )
         .unwrap();
-        let id = |name: &str| gp.atoms.iter().position(|a| a.to_string() == name).unwrap();
+        let id = |name: &str| {
+            gp.atoms()
+                .iter()
+                .position(|a| a.to_string() == name)
+                .unwrap()
+        };
         let (
             crate::vtree::Layout {
                 vtree: tree, order, ..
@@ -1994,7 +2004,7 @@ mod tests {
             })
             .collect();
         let gp = ground(&source);
-        let name = |a: AtomId| gp.atoms[a as usize].to_string();
+        let name = |a: AtomId| gp.atoms()[a as usize].to_string();
         let mut order: Vec<AtomId> = gp.facts().map(|(a, _)| a).collect();
         // m's bits most significant first, then each data point's noise.
         order.sort_by_key(|&a| {

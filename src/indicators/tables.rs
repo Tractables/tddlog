@@ -146,7 +146,7 @@ pub(super) fn clause_tables(
     // The rules of each set, in order, end to end, not a list per set
     // grown rule by rule.
     let mut rules_from = vec![0usize; exclusive.len() + 1];
-    for r in &gp.rules {
+    for r in gp.rules() {
         let s = set_of[r.head as usize];
         if s != usize::MAX {
             rules_from[s + 1] += 1;
@@ -157,7 +157,7 @@ pub(super) fn clause_tables(
     }
     let mut rules_of = vec![0usize; rules_from[exclusive.len()]];
     let mut next = rules_from.clone();
-    for (ri, r) in gp.rules.iter().enumerate() {
+    for (ri, r) in gp.rules().iter().enumerate() {
         let s = set_of[r.head as usize];
         if s != usize::MAX {
             rules_of[next[s]] = ri;
@@ -168,7 +168,7 @@ pub(super) fn clause_tables(
     // tables, so the sets are checked until no more become tables.
     let mut table = vec![false; exclusive.len()];
     let mut firing: Vec<Vec<usize>> = vec![Vec::new(); exclusive.len()];
-    let mut inputs = Inputs::new(gp.atoms.len(), sets, copies);
+    let mut inputs = Inputs::new(gp.atoms().len(), sets, copies);
     let mut buffers = Buffers::default();
     loop {
         let mut more = false;
@@ -590,7 +590,7 @@ fn partition(
         let stamp = *stamp;
         reading = 0;
         cube.clear();
-        let body = &gp.rules[ri].body;
+        let body = &gp.rules()[ri].body;
         let mut next = 0;
         while next < body.len() {
             let l = body[next];

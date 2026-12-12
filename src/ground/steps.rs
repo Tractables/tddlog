@@ -23,6 +23,8 @@
 //! of compile against 656 M, and the full weekend 2.53 G against 21.1 G
 //! (the vtree of `decision`, the answer the same).
 
+use rustc_hash::FxHashMap;
+
 use crate::syntax::{Atom, Term};
 
 use super::{AtomId, AtomKind, GLit, GroundProgram, GroundRule, deps, simplify};
@@ -107,7 +109,7 @@ impl Made {
 /// trees of their compositions, and returns how many it wrote. Applies to
 /// an acyclic program without rules of pairs.
 pub(super) fn balance(gp: &mut GroundProgram) -> usize {
-    if gp.rules.iter().any(|r| r.pairs) {
+    if gp.rules().iter().any(|r| r.pairs) {
         return 0;
     }
     let by_head = gp.rules_by_head();
@@ -140,7 +142,7 @@ pub(super) fn balance(gp: &mut GroundProgram) -> usize {
     // where that read is positive.
     let mut reads = vec![0u32; n];
     let mut read_in = vec![None; n];
-    for (ri, r) in gp.rules.iter().enumerate() {
+    for (ri, r) in gp.rules().iter().enumerate() {
         for l in &r.body {
             reads[l.atom() as usize] += 1;
             if l.is_positive() {
@@ -159,7 +161,7 @@ pub(super) fn balance(gp: &mut GroundProgram) -> usize {
             && !gp.is_fact(a as AtomId)
             && !by_head[a].is_empty()
         {
-            let h = gp.rules[ri].head;
+            let h = gp.rules()[ri].head;
             next[a] = Some(h);
             fed[h as usize] += 1;
         }
@@ -175,7 +177,7 @@ pub(super) fn balance(gp: &mut GroundProgram) -> usize {
         next: n as AtomId,
         rules: Vec::new(),
     };
-    let mut dropped = vec![false; gp.rules.len()];
+    let mut dropped = vec![false; gp.rules().len()];
     let mut chains = 0;
     for start in 0..n {
         if next[start].is_none() || prev[start].is_some() {
@@ -193,7 +195,7 @@ pub(super) fn balance(gp: &mut GroundProgram) -> usize {
         for w in chain.windows(2) {
             let (p, h) = (w[0], w[1]);
             let reading = read_in[p as usize].expect("a step reads its atom");
-            let mut rest = gp.rules[reading].body.clone();
+            let mut rest = gp.rules()[reading].body.clone();
             let at = rest
                 .iter()
                 .position(|&l| l == GLit::Pos(p))
@@ -202,7 +204,7 @@ pub(super) fn balance(gp: &mut GroundProgram) -> usize {
             let others: Vec<Vec<GLit>> = by_head[h as usize]
                 .iter()
                 .filter(|&&ri| ri != reading)
-                .map(|&ri| gp.rules[ri].body.clone())
+                .map(|&ri| gp.rules()[ri].body.clone())
                 .collect();
             let step = Step {
                 a: made.and(rest),
@@ -227,20 +229,13 @@ pub(super) fn balance(gp: &mut GroundProgram) -> usize {
     }
     let first_name = gp.stats.stepped;
     for k in 0..made.next as usize - n {
-        gp.atoms
-            .push(Atom::new(NAME, vec![Term::Int((first_name + k) as i64)]));
-        gp.kinds.push(AtomKind::Derived);
+        gp.push_atom(
+            Atom::new(NAME, vec![Term::Int((first_name + k) as i64)]),
+            AtomKind::Derived,
+        );
     }
     gp.stats.stepped += made.next as usize - n;
-    let mut rules: Vec<GroundRule> = std::mem::take(&mut gp.rules)
-        .into_iter()
-        .zip(dropped)
-        .filter(|(_, d)| !d)
-        .map(|(r, _)| r)
-        .collect();
-    rules.extend(made.rules);
-    gp.rules = rules;
-    gp.structure = std::sync::OnceLock::new();
+    gp.replace_rules(&dropped, FxHashMap::default(), made.rules);
     simplify::restrict_to_relevant(gp);
     chains
 }

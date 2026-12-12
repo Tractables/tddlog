@@ -208,7 +208,7 @@ fn a_table_of_one_parent_and_many_rows_shares_its_switches() {
     let source = program();
     for rows in [Rows::Apart, Rows::Classes] {
         let ground = common::ground(&source, rows, false);
-        let names: Vec<String> = ground.atoms.iter().map(|a| a.to_string()).collect();
+        let names: Vec<String> = ground.atoms().iter().map(|a| a.to_string()).collect();
         let switches = |table: &str| {
             names
                 .iter()

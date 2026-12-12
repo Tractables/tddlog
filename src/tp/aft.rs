@@ -42,9 +42,9 @@ pub(crate) fn compile_component(
     let mut outside: Vec<Option<Tdd>> = (0..n).map(|_| None).collect();
     for &a in scc {
         for &ri in &by_head[a as usize] {
-            for l in &gp.rules[ri].body {
+            for l in &gp.rules()[ri].body {
                 let b = l.atom() as usize;
-                if gp.kinds[b] == AtomKind::Derived
+                if gp.kinds()[b] == AtomKind::Derived
                     && index[b] == usize::MAX
                     && outside[b].is_none()
                 {
@@ -55,7 +55,7 @@ pub(crate) fn compile_component(
     }
     let lit_pair = |l: GLit, lower: &[Tdd], upper: &[Tdd]| -> Result<(Tdd, Tdd), CompileError> {
         let b = l.atom() as usize;
-        let (t, p) = match gp.kinds[b] {
+        let (t, p) = match gp.kinds()[b] {
             AtomKind::Fact(_) => {
                 let v = var_of[b].unwrap();
                 let f = backend.literal(scope, tididi::Literal::pos(v))?;
@@ -84,7 +84,7 @@ pub(crate) fn compile_component(
         let mut p_acc = backend.zero(scope);
         for body in by_head[a as usize]
             .iter()
-            .flat_map(|&ri| gp.rules[ri].bodies())
+            .flat_map(|&ri| gp.rules()[ri].bodies())
         {
             let mut bt = backend.one(scope);
             let mut bp = backend.one(scope);
@@ -158,7 +158,7 @@ pub(crate) fn compile_component(
     }
     for i in 0..k {
         if !backend.equivalent(&lower[i], &upper[i])? {
-            return Err(CompileError::Unsound(gp.atoms[scc[i] as usize].clone()));
+            return Err(CompileError::Unsound(gp.atoms()[scc[i] as usize].clone()));
         }
     }
     Ok((lower, updates))

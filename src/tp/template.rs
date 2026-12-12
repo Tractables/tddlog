@@ -64,7 +64,7 @@ pub(crate) fn templates(gp: &GroundProgram, by_head: &RulesByHead) -> FxHashMap<
     let mut read = vec![false; n];
     // The heads of rules of pairs, whose bodies are no conjunctions.
     let mut pairs = vec![false; n];
-    for r in &gp.rules {
+    for r in gp.rules() {
         for l in &r.body {
             read[l.atom() as usize] = true;
         }
@@ -77,7 +77,7 @@ pub(crate) fn templates(gp: &GroundProgram, by_head: &RulesByHead) -> FxHashMap<
         }
     }
     let leaf = |a: AtomId| {
-        gp.kinds[a as usize] == AtomKind::Derived
+        gp.kinds()[a as usize] == AtomKind::Derived
             && !read[a as usize]
             && !observed[a as usize]
             && !pairs[a as usize]
@@ -86,14 +86,14 @@ pub(crate) fn templates(gp: &GroundProgram, by_head: &RulesByHead) -> FxHashMap<
     let mut private: Vec<bool> = (0..n)
         .map(|a| gp.is_fact(a as AtomId) && !observed[a])
         .collect();
-    for r in &gp.rules {
+    for r in gp.rules() {
         if !leaf(r.head) {
             for l in &r.body {
                 private[l.atom() as usize] = false;
             }
         }
     }
-    let probability = |a: AtomId| match gp.kinds[a as usize] {
+    let probability = |a: AtomId| match gp.kinds()[a as usize] {
         AtomKind::Fact(p) => p,
         AtomKind::Derived => unreachable!("a private atom is a fact"),
     };
@@ -104,7 +104,7 @@ pub(crate) fn templates(gp: &GroundProgram, by_head: &RulesByHead) -> FxHashMap<
     let split = |ri: usize, rest: &mut Vec<GLit>, own: &mut Vec<GLit>| {
         rest.clear();
         own.clear();
-        for &l in &gp.rules[ri].body {
+        for &l in &gp.rules()[ri].body {
             if private[l.atom() as usize] {
                 own.push(l)
             } else {

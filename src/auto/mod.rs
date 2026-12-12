@@ -379,7 +379,7 @@ fn rewrite(trials: &mut [Trial], i: usize, programs: &Programs, ledger: &mut Led
     // A program consisting only of independent facts has no rule
     // interaction graph for td to improve. Closed already handles
     // its literal queries and evidence without that search.
-    if program.rules.is_empty() && trials[i].kind == Kind::Td {
+    if program.rules().is_empty() && trials[i].kind == Kind::Td {
         trials[i].disabled = true;
         return false;
     }

@@ -2,6 +2,7 @@
 //! engine reads and rewrites: atoms, their kinds, rules, queries and
 //! evidence, with the indexes the passes share.
 
+use std::collections::TryReserveError;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
@@ -266,10 +267,12 @@ pub(crate) enum AtomKind {
 /// A propositional probabilistic logic program.
 #[derive(Clone, Debug)]
 pub struct GroundProgram {
-    /// Ground atoms; the index is the `AtomId`.
-    pub atoms: Vec<Atom>,
-    pub(crate) kinds: Vec<AtomKind>,
-    pub rules: Vec<GroundRule>,
+    /// Ground atoms; the index is the `AtomId`. The atoms, their kinds
+    /// and the rules change only through the methods below, which keep
+    /// `structure` the structure of the program as it is.
+    atoms: Vec<Atom>,
+    kinds: Vec<AtomKind>,
+    rules: Vec<GroundRule>,
     /// Queries `(atom, id, positive)`. A query on an impossible atom is
     /// recorded as `None` with its display atom, so the caller can report
     /// probability zero (or one for a negative query).
@@ -307,9 +310,10 @@ pub struct GroundProgram {
     /// [`super::simplify::merge_equal_atoms`] leaves to the merge that
     /// knows the exclusive sets. Empty for nearly every program.
     pub(crate) written: Arc<FxHashSet<Name>>,
-    /// The structure the grounder computed for the program as it left it,
-    /// or the first call of [`GroundProgram::structure`] after it.
-    pub(super) structure: OnceLock<Arc<Structure>>,
+    /// The program's structure where it was computed or kept since the
+    /// program last changed ([`GroundProgram::structure`]); every method
+    /// that changes the atoms, their kinds or the rules empties it.
+    structure: OnceLock<Arc<Structure>>,
 }
 
 /// What the grounder's rewrites made of a program, for `--stats`; the
@@ -447,19 +451,171 @@ impl GroundProgram {
     pub(crate) fn size(&self) -> usize {
         self.rules.iter().map(|r| 1 + r.body.len()).sum()
     }
-    /// The program's structure ([`Structure`]): the one it keeps
-    /// where the program still fits it, else computed anew and kept where
-    /// it keeps none, so that `auto` and the rewrites do not compute it
-    /// again.
+    /// The program's structure ([`Structure`]): the one it keeps, else
+    /// computed anew and kept, so that `auto` and the rewrites do not
+    /// compute it again. What it keeps is the structure of the program as
+    /// it is: every method that changes the atoms, their kinds or the
+    /// rules drops it.
     pub(crate) fn structure(&self) -> Arc<Structure> {
-        match self.structure.get() {
-            Some(s) if s.fits(self) => s.clone(),
-            _ => {
-                let s = Arc::new(Structure::of(self));
-                let _ = self.structure.set(Arc::clone(&s));
-                s
+        let s = self.structure.get_or_init(|| Arc::new(Structure::of(self)));
+        debug_assert!(s.fits(self), "a structure kept past a change");
+        Arc::clone(s)
+    }
+    /// Keeps `structure`, which a pass computed for the program as it is
+    /// now, for [`GroundProgram::structure`].
+    pub(crate) fn keep_structure(&mut self, structure: Arc<Structure>) {
+        debug_assert!(structure.fits(self), "the structure of another program");
+        self.structure = OnceLock::from(structure);
+    }
+    /// A program of the atoms `atoms`, of kinds `kinds`, and the rules
+    /// `rules`, with no queries or evidence yet.
+    pub(crate) fn new(atoms: Vec<Atom>, kinds: Vec<AtomKind>, rules: Vec<GroundRule>) -> Self {
+        assert_eq!(atoms.len(), kinds.len(), "an atom without its kind");
+        GroundProgram {
+            atoms,
+            kinds,
+            rules,
+            ..GroundProgram::default()
+        }
+    }
+    /// The ground atoms; the index is the atom's `AtomId`.
+    pub fn atoms(&self) -> &[Atom] {
+        &self.atoms
+    }
+    /// The kind of each atom.
+    pub(crate) fn kinds(&self) -> &[AtomKind] {
+        &self.kinds
+    }
+    /// The ground rules.
+    pub fn rules(&self) -> &[GroundRule] {
+        &self.rules
+    }
+    /// The rules to change, the structure kept dropped.
+    pub(crate) fn rules_mut(&mut self) -> &mut Vec<GroundRule> {
+        self.structure.take();
+        &mut self.rules
+    }
+    /// The kinds to change, the structure kept dropped.
+    pub(crate) fn kinds_mut(&mut self) -> &mut [AtomKind] {
+        self.structure.take();
+        &mut self.kinds
+    }
+    /// Adds the atom `atom` of kind `kind`; its number.
+    pub(crate) fn push_atom(&mut self, atom: Atom, kind: AtomKind) -> AtomId {
+        self.structure.take();
+        self.atoms.push(atom);
+        self.kinds.push(kind);
+        (self.atoms.len() - 1) as AtomId
+    }
+    /// Room for `n` more atoms, or `Err` where the allocator refuses it.
+    pub(crate) fn try_reserve_atoms(&mut self, n: usize) -> Result<(), TryReserveError> {
+        self.atoms.try_reserve_exact(n)?;
+        self.kinds.try_reserve_exact(n)
+    }
+    /// Room for `atoms` more atoms and `rules` more rules.
+    pub(crate) fn reserve(&mut self, atoms: usize, rules: usize) {
+        self.atoms.reserve_exact(atoms);
+        self.kinds.reserve_exact(atoms);
+        self.rules.reserve_exact(rules);
+    }
+    /// The room and the length of the atoms, their kinds and the rules.
+    #[cfg(test)]
+    pub(crate) fn room(&self) -> [(&'static str, usize, usize); 3] {
+        [
+            ("atoms", self.atoms.capacity(), self.atoms.len()),
+            ("kinds", self.kinds.capacity(), self.kinds.len()),
+            ("rules", self.rules.capacity(), self.rules.len()),
+        ]
+    }
+    /// The structure kept, where there is one.
+    #[cfg(test)]
+    pub(crate) fn kept_structure(&self) -> Option<&Arc<Structure>> {
+        self.structure.get()
+    }
+    /// Keeps the rules `keep` holds of, the structure kept dropped where
+    /// that drops a rule.
+    pub(crate) fn retain_rules(&mut self, keep: impl FnMut(&GroundRule) -> bool) {
+        let n = self.rules.len();
+        self.rules.retain(keep);
+        if self.rules.len() < n {
+            self.structure.take();
+        }
+    }
+    /// Drops the rules `dropped` marks by index, puts the rules of
+    /// `before[ri]` before rule `ri`, and adds `added` after the rest.
+    pub(crate) fn replace_rules(
+        &mut self,
+        dropped: &[bool],
+        mut before: rustc_hash::FxHashMap<usize, Vec<GroundRule>>,
+        added: impl IntoIterator<Item = GroundRule>,
+    ) {
+        let old = std::mem::take(self.rules_mut());
+        let mut rules = Vec::with_capacity(old.len());
+        for (ri, r) in old.into_iter().enumerate() {
+            if let Some(new) = before.remove(&ri) {
+                rules.extend(new);
+            }
+            if !dropped[ri] {
+                rules.push(r);
             }
         }
+        rules.extend(added);
+        self.rules = rules;
+    }
+    /// Renumbers the atoms so that only those that rules, queries or
+    /// evidence name remain, in their order. Returns the new number of
+    /// each atom ([`GroundProgram::renumber`]).
+    pub(crate) fn compact(&mut self) -> Vec<AtomId> {
+        let mut used = vec![false; self.atoms.len()];
+        for r in &self.rules {
+            used[r.head as usize] = true;
+            for l in &r.body {
+                used[l.atom() as usize] = true;
+            }
+        }
+        for a in self.named_atoms().collect::<Vec<_>>() {
+            used[a as usize] = true;
+        }
+        self.keep_used(&used)
+    }
+    /// Keeps the atoms `used` marks, in their order, and drops the others
+    /// ([`GroundProgram::renumber`]). Returns the new number of each atom.
+    pub(crate) fn keep_used(&mut self, used: &[bool]) -> Vec<AtomId> {
+        let n = self.atoms.len();
+        let order: Vec<AtomId> = (0..n as AtomId).filter(|&a| used[a as usize]).collect();
+        // Every atom used keeps its number, and the rules are left as they
+        // are rather than rewritten literal by literal to themselves.
+        if order.len() == n {
+            return order;
+        }
+        self.renumber(&order)
+    }
+    /// Numbers the atoms of `order` by their place in it and drops the
+    /// others, which no rule, query or evidence may name. Returns the new
+    /// number of each atom, `AtomId::MAX` for one dropped.
+    pub(crate) fn renumber(&mut self, order: &[AtomId]) -> Vec<AtomId> {
+        self.structure.take();
+        let mut map = vec![u32::MAX; self.atoms.len()];
+        let mut atoms = Vec::with_capacity(order.len());
+        let mut kinds = Vec::with_capacity(order.len());
+        for &a in order {
+            map[a as usize] = atoms.len() as AtomId;
+            atoms.push(std::mem::take(&mut self.atoms[a as usize]));
+            kinds.push(self.kinds[a as usize]);
+        }
+        let m = |a: AtomId| map[a as usize];
+        for r in &mut self.rules {
+            r.head = m(r.head);
+            for l in &mut r.body {
+                *l = GLit::new(m(l.atom()), l.is_positive());
+            }
+        }
+        for (_, id, _) in self.queries.iter_mut().chain(&mut self.evidence) {
+            *id = id.map(m);
+        }
+        self.atoms = atoms;
+        self.kinds = kinds;
+        map
     }
     /// The program without its rules and the structure they have, for a
     /// rewrite that writes every rule anew ([`crate::indicators::introduce`]).
@@ -558,26 +714,6 @@ impl GroundProgram {
             .iter()
             .chain(&self.evidence)
             .filter_map(|&(_, id, _)| id)
-    }
-
-    /// Replaces `self.rules`, inserting any rules in `before` at each rule
-    /// index `ri` and dropping rules where `dropped[ri]` holds.
-    pub(crate) fn splice_rules(
-        &mut self,
-        mut before: rustc_hash::FxHashMap<usize, Vec<GroundRule>>,
-        dropped: &[bool],
-    ) {
-        let old = std::mem::take(&mut self.rules);
-        let mut rules = Vec::with_capacity(old.len());
-        for (ri, r) in old.into_iter().enumerate() {
-            if let Some(new) = before.remove(&ri) {
-                rules.extend(new);
-            }
-            if !dropped[ri] {
-                rules.push(r);
-            }
-        }
-        self.rules = rules;
     }
 }
 

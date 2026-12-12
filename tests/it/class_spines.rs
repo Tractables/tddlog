@@ -125,7 +125,7 @@ impl Network {
         let source = self.program();
         let classes = common::ground(&source, Rows::Classes, false);
         let class_atoms = classes
-            .atoms
+            .atoms()
             .iter()
             .filter(|a| a.name.starts_with("$c_"))
             .count();
@@ -197,7 +197,7 @@ fn a_table_whose_rows_share_no_parent_keeps_its_rows_past_the_bound() {
     source += "query(r).\nquery(s).\nquery(u).\n";
     let classes = common::ground(&source, Rows::Classes, false);
     assert!(
-        classes.atoms.iter().all(|a| !a.name.starts_with("$c_")),
+        classes.atoms().iter().all(|a| !a.name.starts_with("$c_")),
         "s's {n} rows kept as they are"
     );
     // u: some a{i} past a0; s: r, or t and u.

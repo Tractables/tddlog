@@ -405,7 +405,7 @@ fn solve_windows(
         let note = format!(
             "window {} of {count}: {} rules, {} queries, frontier {}",
             j + 1,
-            part.rules.len(),
+            part.rules().len(),
             places.len(),
             windows.frontier(j).len()
         );
@@ -452,7 +452,7 @@ pub fn layout(source: &str, options: &Options) -> Result<String, Error> {
         text.push_str(&format!(
             "v {} {}\n",
             i + 1,
-            prepared.ground.atoms[a as usize]
+            prepared.ground.atoms()[a as usize]
         ));
     }
     Ok(text)

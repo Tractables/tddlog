@@ -218,7 +218,7 @@ pub(super) fn ground_line(g: &GroundProgram, secs: f64) -> String {
         g.num_atoms(),
         g.num_facts(),
         g.num_derived(),
-        g.rules.len()
+        g.rules().len()
     );
     if g.stats.walked > 0 {
         line.push_str(&format!("; {} body literals walked", g.stats.walked));

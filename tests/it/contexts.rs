@@ -132,7 +132,7 @@ fn a_cipher_read_through_a_fact_per_key_keeps_its_posterior() {
 fn every_choice_but_the_asked_one_is_a_fact_per_key() {
     let gp = ground(true);
     assert_eq!(gp.stats.contexts, (OBSERVED.len() - 1) * N, "{gp}");
-    let names: Vec<String> = gp.atoms.iter().map(|a| a.to_string()).collect();
+    let names: Vec<String> = gp.atoms().iter().map(|a| a.to_string()).collect();
     assert!(
         names.iter().any(|a| a.starts_with(&format!("d{ASKED}("))),
         "{names:?}"

@@ -22,8 +22,6 @@
 //! ([`crate::vtree`]'s separator copies). It comes after the conditioning,
 //! whose merge of facts it proves equal would take the copies back out.
 
-use std::sync::OnceLock;
-
 use crate::syntax::{Atom, Term};
 
 use super::{AtomId, AtomKind, GLit, GroundProgram, GroundRule, Prob};
@@ -60,9 +58,10 @@ pub(crate) fn add_fact_copies(gp: &mut GroundProgram, copies: &[FactCopy]) -> us
     let copy_of = gp.copies_of_facts();
     let by_head = gp.rules_by_head();
     for i in 0..copies.len() {
-        gp.atoms
-            .push(Atom::new(COPY_NAME, vec![Term::Int(i as i64)]));
-        gp.kinds.push(AtomKind::Fact(Prob::HALF));
+        gp.push_atom(
+            Atom::new(COPY_NAME, vec![Term::Int(i as i64)]),
+            AtomKind::Fact(Prob::HALF),
+        );
     }
     for (i, copy) in copies.iter().enumerate() {
         let new = n + i as AtomId;
@@ -75,7 +74,7 @@ pub(crate) fn add_fact_copies(gp: &mut GroundProgram, copies: &[FactCopy]) -> us
         for &reader in &copy.readers {
             let mut replaced = false;
             for &ri in &by_head[reader as usize] {
-                let body = &mut gp.rules[ri].body;
+                let body = &mut gp.rules_mut()[ri].body;
                 let mut changed = false;
                 for l in body.iter_mut() {
                     let read = match copy_of.get(l.atom() as usize).copied().flatten() {
@@ -116,15 +115,13 @@ pub(crate) fn add_fact_copies(gp: &mut GroundProgram, copies: &[FactCopy]) -> us
                 gp.num_atoms() as AtomId,
                 Atom::new(TIE_NAME, vec![Term::Int(i as i64), Term::Int(j as i64)]),
             );
-            gp.atoms.push(atom.clone());
-            gp.kinds.push(AtomKind::Derived);
-            gp.rules.push(GroundRule::new(tie, body.to_vec()));
+            gp.push_atom(atom.clone(), AtomKind::Derived);
+            gp.rules_mut().push(GroundRule::new(tie, body.to_vec()));
             gp.evidence.push((atom, Some(tie), false));
         }
     }
     let k = copies.len();
     gp.weight = gp.weight.shifted(k as i64);
-    gp.structure = OnceLock::new();
     k
 }
 
@@ -158,17 +155,18 @@ mod tests {
             .iter()
             .map(|&a| (atoms[a].clone(), Some(a as AtomId), false))
             .collect();
-        GroundProgram {
-            atoms,
-            kinds,
-            rules,
-            evidence,
-            ..GroundProgram::default()
-        }
+        let mut gp = GroundProgram::new(atoms, kinds, rules);
+        gp.evidence = evidence;
+        gp
     }
 
     fn body(gp: &GroundProgram, h: AtomId) -> Vec<GLit> {
-        gp.rules.iter().find(|r| r.head == h).unwrap().body.clone()
+        gp.rules()
+            .iter()
+            .find(|r| r.head == h)
+            .unwrap()
+            .body
+            .clone()
     }
 
     /// A copy replaces the target in its readers' rules alone, its ties
@@ -193,7 +191,7 @@ mod tests {
         );
         assert_eq!(made, 1);
         assert!(gp.is_fact(5));
-        assert_eq!(gp.atoms[5].to_string(), "'$sc'(0)");
+        assert_eq!(gp.atoms()[5].to_string(), "'$sc'(0)");
         assert_eq!(
             body(&gp, 3),
             vec![Pos(0), Neg(1)],
@@ -204,7 +202,7 @@ mod tests {
             (body(&gp, 6), body(&gp, 7)),
             (vec![Pos(5), Neg(0)], vec![Pos(0), Neg(5)])
         );
-        assert_eq!(gp.atoms[6].to_string(), "'$st'(0,0)");
+        assert_eq!(gp.atoms()[6].to_string(), "'$st'(0,0)");
         for tie in [6, 7] {
             assert!(gp.evidence.iter().any(|&(_, t, v)| t == Some(tie) && !v));
         }

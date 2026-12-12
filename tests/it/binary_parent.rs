@@ -156,7 +156,7 @@ fn tables_without_switches_or_other_parents_read_the_parent_in_binary() {
             1,
             "{rows:?}: x is read in binary"
         );
-        let name = |a: u32| ground.atoms[a as usize].to_string();
+        let name = |a: u32| ground.atoms()[a as usize].to_string();
         let mut value_readers: Vec<String> = Vec::new();
         let mut bit_readers: Vec<String> = Vec::new();
         for ind in &ground.encoding.indicators {

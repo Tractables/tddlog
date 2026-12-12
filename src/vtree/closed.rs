@@ -75,7 +75,7 @@ pub(super) fn closed_forest(gp: &GroundProgram, deps: &Deps) -> Option<(Forest, 
         let mut new: Vec<AtomId> = Vec::new();
         for &h in comp {
             for &ri in &by_head[h as usize] {
-                for l in &gp.rules[ri].body {
+                for l in &gp.rules()[ri].body {
                     let a = l.atom();
                     let ai = a as usize;
                     if block_of[ai] != usize::MAX && (gp.is_fact(a) || component_of[ai] != ci) {
@@ -140,7 +140,7 @@ pub(super) fn closed_forest(gp: &GroundProgram, deps: &Deps) -> Option<(Forest, 
         let sides: Vec<String> = sides.iter().map(|n| n.to_string()).collect();
         note += &format!(
             "; the largest join at {}, of blocks of {} facts",
-            gp.atoms[a as usize],
+            gp.atoms()[a as usize],
             sides.join(" + ")
         );
     }
@@ -203,7 +203,7 @@ mod tests {
                 while let Some(i) = stack.pop() {
                     match vtree.node(i) {
                         VtreeNode::Leaf { var, .. } => {
-                            out.push(gp.atoms[order[var.0 as usize - 1] as usize].to_string())
+                            out.push(gp.atoms()[order[var.0 as usize - 1] as usize].to_string())
                         }
                         VtreeNode::Internal { left, right, .. } => stack.extend([*left, *right]),
                     }

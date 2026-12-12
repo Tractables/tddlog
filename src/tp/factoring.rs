@@ -380,7 +380,7 @@ impl Factoring<'_> {
     }
 
     pub(super) fn fact_literal(&self, l: GLit) -> Option<tididi::Literal> {
-        match self.gp.kinds[l.atom() as usize] {
+        match self.gp.kinds()[l.atom() as usize] {
             AtomKind::Fact(_) => {
                 let v = self.var_of[l.atom() as usize].unwrap();
                 Some(tididi::Literal::new(v, l.is_positive()))
@@ -525,7 +525,7 @@ impl Factoring<'_> {
                 .chain(pairs.iter().map(|p| p.rule.body.as_slice()))
             {
                 for &l in body {
-                    match self.gp.kinds[l.atom() as usize] {
+                    match self.gp.kinds()[l.atom() as usize] {
                         AtomKind::Fact(_) => {
                             let v = self.var_of[l.atom() as usize].unwrap();
                             let mark = &mut scratch.var_mark[v.0 as usize];

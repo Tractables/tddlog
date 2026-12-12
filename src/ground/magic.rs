@@ -1106,7 +1106,7 @@ mod tests {
         let n = normalize(&p, Default::default()).unwrap();
         let m = rewrite(&n).unwrap().program;
         let gp = crate::ground::engine::ground_normalized(&m, None).unwrap();
-        let atoms: Vec<String> = gp.atoms.iter().map(|a| a.to_string()).collect();
+        let atoms: Vec<String> = gp.atoms().iter().map(|a| a.to_string()).collect();
         assert!(atoms.contains(&"q(b,1)".to_string()), "{atoms:?}");
         assert!(!atoms.contains(&"q(a,1)".to_string()), "{atoms:?}");
     }

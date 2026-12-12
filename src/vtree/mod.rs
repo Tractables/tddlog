@@ -530,7 +530,7 @@ mod tests {
             let v = &layout.vtree;
             if v.node(i).is_leaf() {
                 let fact = layout.order[v.leaf_var(i).0 as usize - 1];
-                out.push_str(&gp.atoms[fact as usize].to_string());
+                out.push_str(&gp.atoms()[fact as usize].to_string());
             } else {
                 let (l, r) = v.children(i);
                 out.push('(');
@@ -598,8 +598,8 @@ mod tests {
             assert_eq!(named_tree(m_gp, &m), named_tree(a_gp, &a), "{kind}");
             assert_eq!(a_gp.queries, asked.queries, "{kind}");
             assert_eq!(
-                a_gp.rules.len() - m_gp.rules.len(),
-                asked.rules.len() - model.rules.len(),
+                a_gp.rules().len() - m_gp.rules().len(),
+                asked.rules().len() - model.rules().len(),
                 "{kind}"
             );
         }
@@ -650,7 +650,7 @@ mod tests {
             let own: Vec<AtomId> = order
                 .iter()
                 .copied()
-                .filter(|&a| (a as usize) < gp.atoms.len() && gp.is_fact(a))
+                .filter(|&a| (a as usize) < gp.atoms().len() && gp.is_fact(a))
                 .collect();
             assert_eq!(own, facts, "fan_in {fan_in}");
             assert!(named.is_some() || own.len() == order.len());

@@ -204,7 +204,7 @@ fn a_part_is_what_its_queries_and_the_evidence_depend_on() {
     let split = query_parts(&gp, &SplitBounds::EVERY_GROUP, || true).expect("two groups");
     assert_eq!(split.queries, vec![vec![0, 1, 2, 3], vec![4]]);
     for (part, (has, lacks)) in split.parts.iter().zip([("e", "f"), ("f", "e")]) {
-        let atoms: Vec<String> = part.atoms.iter().map(|a| a.to_string()).collect();
+        let atoms: Vec<String> = part.atoms().iter().map(|a| a.to_string()).collect();
         assert!(
             atoms.iter().any(|a| a == has) && !atoms.iter().any(|a| a == lacks),
             "{atoms:?}"
@@ -679,7 +679,7 @@ fn a_lone_query_observed_without_a_window_dropping() {
 fn every_window_and_the_last_holds_the_bounds_rules() {
     let source = chain(60, "query(s(60)).\nquery(s(20)).\n");
     let gp = ground(&source, true);
-    let total = gp.rules.len();
+    let total = gp.rules().len();
     let of = |rules| {
         let bounds = WindowBounds {
             rules,

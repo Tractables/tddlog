@@ -137,7 +137,7 @@ impl WeightedCnf {
                  linear recursion is eliminated, and its completion has models that are not the \
                  program's: no weighted CNF of it is written",
                 scc.len(),
-                gp.atoms[scc[0] as usize]
+                gp.atoms()[scc[0] as usize]
             ));
         }
         drop(deps);
@@ -166,7 +166,7 @@ impl WeightedCnf {
         for &h in &order {
             let mut bodies = Vec::new();
             for &r in &tables.by_head()[h as usize] {
-                for body in gp.rules[r].bodies() {
+                for body in gp.rules()[r].bodies() {
                     if let Some(lits) = literals(&body, &value) {
                         bodies.push(lits);
                     }
@@ -378,7 +378,8 @@ impl WeightedCnf {
         let mut facts: Vec<_> = by_fact.into_iter().collect();
         facts.sort_unstable_by_key(|&(o, _)| o);
         for (o, at) in facts {
-            let (AtomKind::Fact(_), Value::Literal(x)) = (&gp.kinds[o as usize], value[o as usize])
+            let (AtomKind::Fact(_), Value::Literal(x)) =
+                (&gp.kinds()[o as usize], value[o as usize])
             else {
                 continue;
             };
@@ -588,7 +589,7 @@ impl SetClauses {
         let n = gp.num_atoms();
         let literal: Vec<bool> = (0..n)
             .map(|a| match tables.by_head()[a] {
-                [r] => gp.rules[r].body.len() == 1 && !gp.rules[r].pairs,
+                [r] => gp.rules()[r].body.len() == 1 && !gp.rules()[r].pairs,
                 _ => false,
             })
             .collect();
@@ -625,7 +626,7 @@ impl SetClauses {
 /// the observations.
 fn reads(gp: &GroundProgram) -> Vec<u32> {
     let mut reads = vec![0; gp.num_atoms()];
-    let bodies = gp.rules.iter().flat_map(|r| &r.body).map(|l| l.atom());
+    let bodies = gp.rules().iter().flat_map(|r| &r.body).map(|l| l.atom());
     for a in bodies.chain(gp.named_atoms()) {
         reads[a as usize] += 1;
     }
@@ -647,7 +648,7 @@ fn absorbed(gp: &GroundProgram, sets: &SetClauses, reads: &[u32]) -> Vec<Option<
     (0..gp.num_atoms())
         .map(|a| {
             observed[a].filter(|_| {
-                reads[a] == 1 && gp.kinds[a] == AtomKind::Derived && sets.set[a].is_none()
+                reads[a] == 1 && gp.kinds()[a] == AtomKind::Derived && sets.set[a].is_none()
             })
         })
         .collect()
@@ -676,7 +677,7 @@ impl Rows {
         let mut rows = Vec::new();
         let mut contexts = FxHashSet::default();
         for &r in &tables.by_head()[h as usize] {
-            let rule = &gp.rules[r];
+            let rule = &gp.rules()[r];
             if rule.pairs {
                 return None;
             }

@@ -31,8 +31,6 @@
 //! ace_diabetes's 905 observations over 6 270 facts, against the 7 facts
 //! its two queries read.
 
-use std::sync::{Arc, OnceLock};
-
 use super::deps::is_cyclic;
 use super::propagation::Propagation;
 use super::{AtomId, AtomKind, GroundProgram, RulesByHead};
@@ -52,7 +50,7 @@ pub(crate) fn drop_detached(gp: &mut GroundProgram) -> usize {
     }
     let n = gp.num_atoms();
     let mut parent: Vec<usize> = (0..n).collect();
-    for r in &gp.rules {
+    for r in gp.rules() {
         for l in &r.body {
             union(&mut parent, r.head as usize, l.atom() as usize);
         }
@@ -85,7 +83,6 @@ pub(crate) fn drop_detached(gp: &mut GroundProgram) -> usize {
     // The structure the conditioning left, or the one the rewrites will
     // read where it left none.
     let structure = gp.structure();
-    gp.structure = OnceLock::from(Arc::clone(&structure));
     let cyclic = structure
         .sccs
         .iter()
@@ -109,7 +106,7 @@ pub(crate) fn drop_detached(gp: &mut GroundProgram) -> usize {
             derived[p].push(a);
         }
     }
-    let literals: u64 = gp.rules.iter().map(|r| r.body.len() as u64).sum();
+    let literals: u64 = gp.rules().iter().map(|r| r.body.len() as u64).sum();
     let budget = VISITS_PER_LITERAL * (literals + n as u64);
     // Each exclusive set read as at most one true atom: two values of a
     // network's variable each made to hold on one path were found apart
@@ -156,7 +153,7 @@ fn holds_somewhere(
     let mark = search.mark();
     let seeded = (|| {
         for &f in facts {
-            match gp.kinds[f as usize] {
+            match gp.kinds()[f as usize] {
                 AtomKind::Fact(p) if p.not <= 0.0 => search.assign(f, true)?,
                 AtomKind::Fact(p) if p.p <= 0.0 => search.assign(f, false)?,
                 _ => {}
@@ -235,7 +232,7 @@ fn satisfied(
         .collect();
     for &a in derived.iter().rev() {
         let holds = by_head[a as usize].iter().any(|&ri| {
-            gp.rules[ri]
+            gp.rules()[ri]
                 .body
                 .iter()
                 .all(|l| world.get(&l.atom()).copied().unwrap_or(false) == l.is_positive())

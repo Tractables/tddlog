@@ -48,7 +48,7 @@ fn copies_of(gp: &tddlog::GroundProgram, atom: &str) -> usize {
     gp.encoding
         .indicators
         .iter()
-        .filter(|i| gp.atoms[i.atom as usize].to_string() == atom)
+        .filter(|i| gp.atoms()[i.atom as usize].to_string() == atom)
         .count()
 }
 
@@ -95,11 +95,11 @@ fn each_reader_of_a_shared_definition_reads_a_copy_of_its_own() {
 /// indicator copy.
 fn defined_by_copy(clauses: &tddlog::GroundProgram, name: &str) -> bool {
     let k = clauses
-        .atoms
+        .atoms()
         .iter()
         .position(|a| a.to_string() == name)
         .unwrap() as u32;
-    let rules: Vec<_> = clauses.rules.iter().filter(|r| r.head == k).collect();
+    let rules: Vec<_> = clauses.rules().iter().filter(|r| r.head == k).collect();
     rules.len() == 1
         && rules[0].body.len() == 1
         && clauses
@@ -176,8 +176,8 @@ fn a_distribution_that_sums_to_one_up_to_rounding_is_a_table() {
             .encoding
             .indicators
             .iter()
-            .filter(|i| clauses.atoms[i.atom as usize].to_string() == value)
-            .map(|i| &*clauses.atoms[i.link as usize].name)
+            .filter(|i| clauses.atoms()[i.atom as usize].to_string() == value)
+            .map(|i| &*clauses.atoms()[i.link as usize].name)
             .collect();
         assert!(
             !links.is_empty() && links.iter().all(|&l| l == "$c"),
@@ -256,8 +256,8 @@ fn many_rules(values: usize, y_link: &str) {
             .encoding
             .indicators
             .iter()
-            .filter(|i| clauses.atoms[i.atom as usize].to_string() == value)
-            .map(|i| clauses.atoms[i.link as usize].name.to_string())
+            .filter(|i| clauses.atoms()[i.atom as usize].to_string() == value)
+            .map(|i| clauses.atoms()[i.link as usize].name.to_string())
             .collect()
     };
     for value in (0..values).map(|k| format!("y(k{k})")) {
@@ -334,7 +334,7 @@ fn the_readers_of_one_table_read_it_through_copies_of_their_own() {
             .encoding
             .indicators
             .iter()
-            .filter(|i| rewritten.atoms[i.atom as usize].to_string() == value)
+            .filter(|i| rewritten.atoms()[i.atom as usize].to_string() == value)
             .count();
         assert_eq!(links, 3, "{value}: one copy per reader");
     }
@@ -480,15 +480,15 @@ fn tables_as_clauses_read_a_parent_s_value_without_the_other_copies() {
         .filter(|i| {
             ["x(", "w("]
                 .iter()
-                .any(|p| clauses.atoms[i.atom as usize].to_string().starts_with(p))
+                .any(|p| clauses.atoms()[i.atom as usize].to_string().starts_with(p))
         })
         .map(|i| i.var)
         .collect();
     let rows: Vec<_> = clauses
-        .rules
+        .rules()
         .iter()
         .filter(|r| {
-            clauses.atoms[r.head as usize]
+            clauses.atoms()[r.head as usize]
                 .to_string()
                 .starts_with("'$c'")
                 && r.body

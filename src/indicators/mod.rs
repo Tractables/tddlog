@@ -123,13 +123,13 @@ pub fn clause_links(gp: &GroundProgram) -> FxHashSet<AtomId> {
 /// readers outside it read and the atoms they read beside those so
 /// ([`crate::vtree`]).
 pub(crate) fn name_once(gp: &mut GroundProgram, atom: AtomId) -> AtomId {
-    let arg = vec![Term::Const(Name::from(gp.atoms[atom as usize].to_string()))];
-    let var = gp.atoms.len() as AtomId;
-    gp.atoms.push(Atom::new("$v", arg.clone()));
-    gp.kinds.push(AtomKind::Fact(Prob::HALF));
-    let link = gp.atoms.len() as AtomId;
-    gp.atoms.push(Atom::new("$d", arg));
-    gp.kinds.push(AtomKind::Derived);
+    let arg = vec![Term::Const(Name::from(
+        gp.atoms()[atom as usize].to_string(),
+    ))];
+    let var = gp.atoms().len() as AtomId;
+    gp.push_atom(Atom::new("$v", arg.clone()), AtomKind::Fact(Prob::HALF));
+    let link = gp.atoms().len() as AtomId;
+    gp.push_atom(Atom::new("$d", arg), AtomKind::Derived);
     tie_copy(gp, link, var, atom, std::iter::empty());
     gp.encoding.indicators.push(Indicator { atom, var, link });
     var
@@ -147,11 +147,11 @@ fn tie_copy(
 ) {
     let mut positive = vec![GLit::Pos(var), GLit::Pos(tied)];
     positive.extend(others);
-    gp.rules.push(GroundRule::new(link, positive));
-    gp.rules
+    gp.rules_mut().push(GroundRule::new(link, positive));
+    gp.rules_mut()
         .push(GroundRule::new(link, vec![GLit::Neg(var), GLit::Neg(tied)]));
     gp.evidence
-        .push((gp.atoms[link as usize].clone(), Some(link), true));
+        .push((gp.atoms()[link as usize].clone(), Some(link), true));
 }
 
 /// `original` with every atom a rule of another component reads read
@@ -205,10 +205,10 @@ fn name(original: &GroundProgram, unit_of: Vec<usize>) -> Result<GroundProgram, 
         bit_rows,
         sibling,
     } = Bodies::write(&reads, &copies);
-    gp.rules.try_reserve_exact(original.rules.len())?;
-    gp.rules.extend(
+    gp.rules_mut().try_reserve_exact(original.rules().len())?;
+    gp.rules_mut().extend(
         original
-            .rules
+            .rules()
             .iter()
             .zip(rows)
             .map(|(r, body)| GroundRule::new(r.head, body)),
@@ -219,8 +219,7 @@ fn name(original: &GroundProgram, unit_of: Vec<usize>) -> Result<GroundProgram, 
     gp.encoding.siblings = siblings(&copies.set_lists, &sibling);
     let tables = Tables::of(&gp, &reads, &copies);
     // A link's atom for each copy at most ([`add_links`]).
-    gp.atoms.try_reserve(copies.keys.len())?;
-    gp.kinds.try_reserve(copies.keys.len())?;
+    gp.try_reserve_atoms(copies.keys.len())?;
     gp.encoding.indicators.try_reserve(copies.keys.len())?;
     let reader_link = add_links(&mut gp, &copies, &tables);
     let read_by_link = rows_as_clauses(&mut gp, &reads, &copies, &tables, &reader_link)?;
@@ -231,7 +230,7 @@ fn name(original: &GroundProgram, unit_of: Vec<usize>) -> Result<GroundProgram, 
         for (j, &k) in reads.exclusive[table.set].iter().enumerate() {
             if !read_by_link[k as usize] {
                 let var = gp.encoding.indicators[table.readers[0][j]].var;
-                push(&mut gp.rules, GroundRule::new(k, vec![GLit::Pos(var)]))?;
+                push(gp.rules_mut(), GroundRule::new(k, vec![GLit::Pos(var)]))?;
             }
         }
     }
@@ -342,11 +341,11 @@ impl<'a> Reads<'a> {
         let n = original.num_atoms();
         let (sccs, exclusive) = (&structure.sccs, &structure.sets);
         let mut is_chosen = vec![false; n];
-        for r in &original.rules {
+        for r in original.rules() {
             let reader = unit_of[r.head as usize];
             for l in &r.body {
                 let b = l.atom() as usize;
-                if original.kinds[b] == AtomKind::Derived && unit_of[b] != reader {
+                if original.kinds()[b] == AtomKind::Derived && unit_of[b] != reader {
                     is_chosen[b] = true;
                 }
             }
@@ -370,17 +369,16 @@ impl<'a> Reads<'a> {
         }
         let mut bit_atoms: Vec<Vec<AtomId>> = vec![Vec::new(); exclusive.len()];
         let mut bit_of: Vec<usize> = vec![usize::MAX; n];
-        let first_bit = gp.atoms.len();
+        let first_bit = gp.atoms().len();
         for &s in &bits.sets {
             let set = &exclusive[s];
             for j in 0..Bits::width(set.len()) {
-                let b = gp.atoms.len() as AtomId;
-                let name = names.of(&gp.atoms, set[0]);
-                gp.atoms.push(Atom::new(
-                    "$b",
-                    vec![Term::Const(name), Term::Int(j as i64)],
-                ));
-                gp.kinds.push(AtomKind::Derived);
+                let b = gp.atoms().len() as AtomId;
+                let name = names.of(gp.atoms(), set[0]);
+                gp.push_atom(
+                    Atom::new("$b", vec![Term::Const(name), Term::Int(j as i64)]),
+                    AtomKind::Derived,
+                );
                 unit_of.push(unit_of[set[0] as usize]);
                 set_of.push(usize::MAX);
                 is_chosen.push(true);
@@ -449,7 +447,7 @@ impl<'a> Reads<'a> {
         if s == usize::MAX || self.bit_atoms[s].is_empty() {
             return None;
         }
-        let u = self.unit_of[self.original.rules[ri].head as usize];
+        let u = self.unit_of[self.original.rules()[ri].head as usize];
         if self.unit_of[b as usize] == u {
             return None;
         }
@@ -461,7 +459,7 @@ impl<'a> Reads<'a> {
     fn copy_key(&self, ri: usize, b: AtomId) -> CopyKey {
         (
             b,
-            self.unit_of[self.original.rules[ri].head as usize],
+            self.unit_of[self.original.rules()[ri].head as usize],
             self.parts
                 .reading(self.parts.of_rule[ri], self.set_of[b as usize])
                 .0,
@@ -478,7 +476,7 @@ impl<'a> Reads<'a> {
         let mut keys: Vec<CopyKey> = Vec::new();
         let mut seen_key: FxHashSet<CopyKey> = FxHashSet::default();
         let mut last_key: Vec<(usize, PartId)> = vec![(usize::MAX, WHOLE); self.unit_of.len()];
-        for (ri, r) in self.original.rules.iter().enumerate() {
+        for (ri, r) in self.original.rules().iter().enumerate() {
             for l in &r.body {
                 let b = l.atom();
                 if let Some((s, u, p)) = self.binary(ri, b) {
@@ -554,8 +552,9 @@ impl Copies {
         // push past what the allocator would give aborted the run (the
         // atoms of rl_diamond_6000000's `program` layout asked for 1.7 GB
         // under 29.6 GB), where a rewrite given up disables its trial.
-        reserve(&mut gp.atoms, keys.len())?;
-        reserve(&mut gp.kinds, keys.len())?;
+        #[cfg(test)]
+        tests::grant()?;
+        gp.try_reserve_atoms(keys.len())?;
         let mut tie: Vec<AtomId> = Vec::new();
         reserve(&mut tie, keys.len())?;
         let mut copy: FxHashMap<CopyKey, AtomId> = FxHashMap::default();
@@ -567,7 +566,7 @@ impl Copies {
         for &a in sccs.iter().flatten() {
             unit_name
                 .entry(reads.unit_of[a as usize])
-                .or_insert_with(|| names.of(&gp.atoms, a));
+                .or_insert_with(|| names.of(gp.atoms(), a));
         }
         let mut set_lists: Vec<Vec<Option<AtomId>>> = Vec::new();
         let mut set_list: FxHashMap<(usize, usize, PartId), usize> = FxHashMap::default();
@@ -585,21 +584,23 @@ impl Copies {
             // The atom, the reader's unit and the values from the top part
             // down.
             let mut args = Vec::with_capacity(2 + values.len());
-            args.push(Term::Const(names.of(&gp.atoms, k)));
+            args.push(Term::Const(names.of(gp.atoms(), k)));
             args.push(Term::Const(unit_name[&u].clone()));
             for &v in values.iter().rev() {
-                args.push(Term::Const(names.of(&gp.atoms, v)));
+                args.push(Term::Const(names.of(gp.atoms(), v)));
             }
-            let var = gp.atoms.len() as AtomId;
+            let var = gp.atoms().len() as AtomId;
             assert_eq!(
                 var as usize,
                 n + tie.len(),
                 "the copies are numbered after the program's atoms, in the keys' order"
             );
-            gp.atoms.push(Atom::new(var_name.clone(), args));
             // The probability is never read: the weights of an indicator are
             // one and one.
-            gp.kinds.push(AtomKind::Fact(Prob::HALF));
+            gp.push_atom(
+                Atom::new(var_name.clone(), args),
+                AtomKind::Fact(Prob::HALF),
+            );
             copy.insert((k, u, p), var);
             let s = reads.set_of[k as usize];
             if s != usize::MAX {
@@ -686,7 +687,7 @@ impl Bodies {
         let original = reads.original;
         let n = copies.first;
         let set_lists = &copies.set_lists;
-        let mut rows: Vec<Vec<GLit>> = Vec::with_capacity(original.rules.len());
+        let mut rows: Vec<Vec<GLit>> = Vec::with_capacity(original.rules().len());
         // Each list's copies negated, in order, end to end, and where each
         // copy is among them: a rule that reads a value reads the negations
         // of the others as the runs before and after its own, copied, rather
@@ -702,7 +703,7 @@ impl Bodies {
             }
             negated_ends.push(negated.len());
         }
-        let mut bit_rows: Vec<Vec<GLit>> = vec![Vec::new(); original.rules.len()];
+        let mut bit_rows: Vec<Vec<GLit>> = vec![Vec::new(); original.rules().len()];
         let mut body: Vec<GLit> = Vec::new();
         // The body each literal was last kept for, which drops its repeats as
         // they come: a search of the kept literals for each would be quadratic
@@ -726,7 +727,7 @@ impl Bodies {
         let mut sibling = vec![false; set_lists.len()];
         // The copies of a set's bits that a unit and part read, looked up once.
         let mut bit_copies: FxHashMap<(usize, usize, PartId), Vec<AtomId>> = FxHashMap::default();
-        for (ri, r) in original.rules.iter().enumerate() {
+        for (ri, r) in original.rules().iter().enumerate() {
             let u = reads.unit_of[r.head as usize];
             if context != Some((u, reads.parts.of_rule[ri])) {
                 context = Some((u, reads.parts.of_rule[ri]));
@@ -837,12 +838,12 @@ fn add_bit_rules(
 ) -> Result<(), TryReserveError> {
     let first_bit = reads.first_bit;
     let mut rows_of_bit: Vec<Vec<usize>> = vec![Vec::new(); copies.first - first_bit];
-    for (ri, r) in reads.original.rules.iter().enumerate() {
+    for (ri, r) in reads.original.rules().iter().enumerate() {
         for b in reads.head_bits(r.head) {
             rows_of_bit[b as usize - first_bit].push(ri);
         }
     }
-    let code: Vec<bool> = (0..gp.atoms.len())
+    let code: Vec<bool> = (0..gp.atoms().len())
         .map(|a| {
             copies
                 .key_of(a as AtomId)
@@ -850,14 +851,14 @@ fn add_bit_rules(
         })
         .collect();
     let in_code = |a: AtomId| code[a as usize];
-    let mut merge = BitMerge::new(gp.atoms.len());
+    let mut merge = BitMerge::new(gp.atoms().len());
     let mut merged: Vec<Option<Vec<Option<Vec<GLit>>>>> = rows_of_bit
         .iter()
         .map(|rows| merge.of(rows, bit_rows, &in_code))
         .collect();
     let mut next = vec![0usize; rows_of_bit.len()];
     for (ri, bit_body) in bit_rows.iter().enumerate() {
-        for b in reads.head_bits(gp.rules[ri].head) {
+        for b in reads.head_bits(gp.rules()[ri].head) {
             let i = b as usize - first_bit;
             let k = next[i];
             next[i] += 1;
@@ -866,7 +867,7 @@ fn add_bit_rules(
                 Some(at) => at[k].take(),
             };
             if let Some(body) = body {
-                push(&mut gp.rules, GroundRule::new(b, body))?;
+                push(gp.rules_mut(), GroundRule::new(b, body))?;
             }
         }
     }
@@ -912,7 +913,7 @@ impl Tables {
         let (tables, table) = clause_tables(gp, &reads.sets(), copies);
         let mut clause_copy: FxHashMap<usize, (usize, usize, usize)> = FxHashMap::default();
         let mut table_of = vec![usize::MAX; copies.first];
-        let mut fires = vec![false; gp.rules.len()];
+        let mut fires = vec![false; gp.rules().len()];
         for (t, table) in tables.iter().enumerate() {
             for &k in &reads.exclusive[table.set] {
                 table_of[k as usize] = t;
@@ -956,10 +957,9 @@ fn add_links(gp: &mut GroundProgram, copies: &Copies, tables: &Tables) -> Vec<Ve
         let link = match slot.and_then(|(t, r)| reader_link[t][r]) {
             Some(link) => link,
             None => {
-                let link = gp.atoms.len() as AtomId;
-                let args = gp.atoms[var as usize].args.clone();
-                gp.atoms.push(Atom::new(name, args));
-                gp.kinds.push(AtomKind::Derived);
+                let link = gp.atoms().len() as AtomId;
+                let args = gp.atoms()[var as usize].args.clone();
+                gp.push_atom(Atom::new(name, args), AtomKind::Derived);
                 if let Some((t, r)) = slot {
                     reader_link[t][r] = Some(link);
                 }
@@ -1020,7 +1020,7 @@ fn rows_as_clauses(
     let mut inputs: Vec<Vec<(usize, usize, PartId)>> = vec![Vec::new(); list.len()];
     let mut taken_for = vec![usize::MAX; copies.keys.len()];
     let sets = reads.sets();
-    for (ri, rule) in gp.rules.iter().enumerate() {
+    for (ri, rule) in gp.rules().iter().enumerate() {
         let t = table_of[rule.head as usize];
         if t != usize::MAX && fires[ri] {
             for l in &rule.body {
@@ -1050,7 +1050,7 @@ fn rows_as_clauses(
             .map(|i| held_copy[i])
             .filter(|&k| k != u32::MAX)
     };
-    let rules = std::mem::take(&mut gp.rules);
+    let rules = std::mem::take(gp.rules_mut());
     let mut begun = vec![false; list.len()];
     // Per set, unit and part held by the links, the last row to read a
     // copy of it, which drops the copies it negates; and the row without
@@ -1060,7 +1060,7 @@ fn rows_as_clauses(
     for (ri, rule) in rules.into_iter().enumerate() {
         let t = table_of[rule.head as usize];
         if t == usize::MAX {
-            push(&mut gp.rules, rule)?;
+            push(gp.rules_mut(), rule)?;
             continue;
         }
         if !fires[ri] {
@@ -1074,11 +1074,11 @@ fn rows_as_clauses(
                     .iter()
                     .map(|&c| gp.encoding.indicators[c].var)
                     .collect();
-                not_one(&mut gp.rules, head, &own, true)?;
+                not_one(gp.rules_mut(), head, &own, true)?;
                 for &(s, u, p) in &inputs[t] {
                     if copies.in_binary(&bit_atoms[s], u, p) {
                         let own = copies.of_bits(&bit_atoms[s], u, p);
-                        outside_codes(&mut gp.rules, head, &own, exclusive[s].len(), !table[s])?;
+                        outside_codes(gp.rules_mut(), head, &own, exclusive[s].len(), !table[s])?;
                         continue;
                     }
                     // The unit and part's copies of the set's atoms, in the
@@ -1089,7 +1089,7 @@ fn rows_as_clauses(
                         .copied()
                         .collect();
                     let exhaustive = members.len() == exclusive[s].len() && table[s];
-                    not_one(&mut gp.rules, head, &members, exhaustive)?;
+                    not_one(gp.rules_mut(), head, &members, exhaustive)?;
                 }
             }
         }
@@ -1124,10 +1124,10 @@ fn rows_as_clauses(
             let mut body = Vec::with_capacity(row.len() + 1);
             body.extend_from_slice(&row);
             body.push(GLit::Neg(var));
-            push(&mut gp.rules, GroundRule::new(link, body))?;
+            push(gp.rules_mut(), GroundRule::new(link, body))?;
         }
         if read_by_link[rule.head as usize] {
-            push(&mut gp.rules, rule)?;
+            push(gp.rules_mut(), rule)?;
         }
     }
     Ok(read_by_link)
@@ -1151,7 +1151,7 @@ fn held_copies(
     // Each copy so read is marked first: a program's rules may read a few
     // thousand copies millions of times over (mnist_sum96).
     let mut copy_read = vec![false; copies.keys.len()];
-    for (ri, rule) in gp.rules.iter().enumerate() {
+    for (ri, rule) in gp.rules().iter().enumerate() {
         if tables.table_of[rule.head as usize] == usize::MAX
             || !tables.fires[ri]
             || read_by_link[rule.head as usize]
@@ -1204,13 +1204,13 @@ fn tie_links(
     tables: &Tables,
 ) -> Result<(), TryReserveError> {
     // Two rules per copy at most ([`tie_copy`]).
-    gp.rules.try_reserve(2 * copies.tie.len())?;
+    gp.rules_mut().try_reserve(2 * copies.tie.len())?;
     for (i, &tied) in copies.tie.iter().enumerate() {
         let Indicator { atom, var, link } = gp.encoding.indicators[i];
         if let Some(&(_, _, j)) = tables.clause_copy.get(&i) {
             if j == 0 {
                 gp.evidence
-                    .push((gp.atoms[link as usize].clone(), Some(link), false));
+                    .push((gp.atoms()[link as usize].clone(), Some(link), false));
             }
             continue;
         }
@@ -1247,11 +1247,11 @@ fn drop_unread_values(
     copies: &Copies,
 ) -> Result<(), TryReserveError> {
     let (exclusive, set_of, bit_atoms) = (reads.exclusive, &reads.set_of, &reads.bit_atoms);
-    let mut read = vec![false; gp.atoms.len()];
-    for l in gp.rules.iter().flat_map(|r| &r.body) {
+    let mut read = vec![false; gp.atoms().len()];
+    for l in gp.rules().iter().flat_map(|r| &r.body) {
         read[l.atom() as usize] = true;
     }
-    let mut named = vec![false; gp.atoms.len()];
+    let mut named = vec![false; gp.atoms().len()];
     for &(_, a, _) in gp.queries.iter().chain(&gp.evidence) {
         if let Some(a) = a {
             named[a as usize] = true;
@@ -1272,7 +1272,7 @@ fn drop_unread_values(
             bit_vars.insert(s, vars);
         }
     }
-    gp.rules.retain(|r| {
+    gp.retain_rules(|r| {
         let s = set_of.get(r.head as usize).copied().unwrap_or(usize::MAX);
         s == usize::MAX
             || bit_atoms[s].is_empty()
@@ -1286,7 +1286,7 @@ fn drop_unread_values(
         for (i, &k) in exclusive[s].iter().enumerate() {
             if named[k as usize] && !read[k as usize] {
                 let body = code_lits(vars, i + 1).collect();
-                push(&mut gp.rules, GroundRule::new(k, body))?;
+                push(gp.rules_mut(), GroundRule::new(k, body))?;
             }
         }
     }
@@ -1487,7 +1487,7 @@ impl Bits {
         let wanted = |s: usize| exclusive[s].len() >= BITS_FROM;
         let mut read: FxHashSet<(usize, usize, PartId)> = FxHashSet::default();
         let mut refused: FxHashSet<(usize, usize, PartId)> = FxHashSet::default();
-        for (ri, r) in gp.rules.iter().enumerate() {
+        for (ri, r) in gp.rules().iter().enumerate() {
             let u = unit_of[r.head as usize];
             for l in &r.body {
                 let b = l.atom() as usize;

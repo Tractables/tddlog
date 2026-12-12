@@ -128,9 +128,9 @@ impl Cones {
         let mut over = false;
         'rules: for &a in scc {
             for &ri in &by_head[a as usize] {
-                for l in &gp.rules[ri].body {
+                for l in &gp.rules()[ri].body {
                     let b = l.atom() as usize;
-                    match gp.kinds[b] {
+                    match gp.kinds()[b] {
                         AtomKind::Fact(_) => {
                             let v = var_of[b].expect("every fact has a variable").0 as usize - 1;
                             set(acc, touched, v);
@@ -267,13 +267,13 @@ mod tests {
         sccs.iter()
             .position(|scc| {
                 scc.iter()
-                    .any(|&x| gp.atoms[x as usize].to_string() == name)
+                    .any(|&x| gp.atoms()[x as usize].to_string() == name)
             })
             .unwrap_or_else(|| {
                 let all: Vec<String> = sccs
                     .iter()
                     .flatten()
-                    .map(|&x| gp.atoms[x as usize].to_string())
+                    .map(|&x| gp.atoms()[x as usize].to_string())
                     .collect();
                 panic!("no component for {name}; the derived atoms are {all:?}")
             })
@@ -384,7 +384,7 @@ mod tests {
             while let Some(a) = stack.pop() {
                 for l in by_head[a as usize]
                     .iter()
-                    .flat_map(|&ri| &gp.rules[ri].body)
+                    .flat_map(|&ri| &gp.rules()[ri].body)
                 {
                     let b = l.atom();
                     if gp.is_fact(b) {

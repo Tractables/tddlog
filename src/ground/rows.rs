@@ -159,7 +159,7 @@ use super::OWN_VALUE_FROM;
 use super::program::Lists;
 use super::structure::Structure;
 use super::tables::Tables;
-use super::{AtomId, AtomKind, GLit, GroundProgram, GroundRule, simplify};
+use super::{AtomId, AtomKind, GLit, GroundProgram, GroundRule};
 use crate::by_hash::ByHash;
 use crate::syntax::{Args, Atom, Name, Term};
 
@@ -288,7 +288,7 @@ pub(crate) fn share(gp: &mut GroundProgram, mut tables: Tables, target: Target) 
         .into_iter()
         .map(|(from, to)| (new(from), new(to)))
         .collect();
-    for r in &mut gp.rules {
+    for r in gp.rules_mut() {
         let mut changed = false;
         for l in &mut r.body {
             if let Some(&to) = rename.get(&l.atom()) {
@@ -300,7 +300,7 @@ pub(crate) fn share(gp: &mut GroundProgram, mut tables: Tables, target: Target) 
             r.body.sort_unstable();
         }
     }
-    let compacted = simplify::compact(gp);
+    let compacted = gp.compact();
     if named.is_empty() {
         tables.renumbered(gp, &compacted)
     } else {
@@ -382,7 +382,7 @@ fn compile_shares(
                         let a = parent(row).expect("a row of one parent");
                         tables.by_head()[a as usize]
                             .iter()
-                            .map(|&ri| gp.rules[ri].body.as_slice())
+                            .map(|&ri| gp.rules()[ri].body.as_slice())
                     }),
                     of_table.len(),
                 )
@@ -428,7 +428,7 @@ fn merged_switches(
         let t = rows.tables[plan.k];
         for row in plan.kept(rows) {
             for &ri in rows.rules(row) {
-                for l in gp.rules[ri].body.iter() {
+                for l in gp.rules()[ri].body.iter() {
                     let s = l.atom() as usize;
                     if own[s] == t {
                         unit_of[s] = if unit_of[s] == UNREAD || unit_of[s] == unit {
@@ -448,7 +448,7 @@ fn merged_switches(
     let mut first: FxHashMap<(usize, (u64, u64), usize), AtomId> = FxHashMap::default();
     let mut merges: FxHashMap<usize, (usize, Vec<(AtomId, AtomId)>)> = FxHashMap::default();
     for (s, &u) in unit_of.iter().enumerate() {
-        let AtomKind::Fact(p) = gp.kinds[s] else {
+        let AtomKind::Fact(p) = gp.kinds()[s] else {
             continue;
         };
         if u == UNREAD {
@@ -483,7 +483,7 @@ fn rows_of(gp: &GroundProgram, tables: &Tables, own: &[usize], switched: &[bool]
         context_start: vec![0],
         ..Rows::default()
     };
-    let mut row_of_rule: Vec<usize> = Vec::with_capacity(gp.rules.len());
+    let mut row_of_rule: Vec<usize> = Vec::with_capacity(gp.rules().len());
     let mut row_table: Vec<usize> = Vec::new();
     let mut row_by_hash = ByHash::default();
     // The tables in the order of their first rows, and each table's place
@@ -497,7 +497,7 @@ fn rows_of(gp: &GroundProgram, tables: &Tables, own: &[usize], switched: &[bool]
     // before so is of its row without sorting and looking it up.
     let mut previous = (usize::MAX, usize::MAX);
     let mut as_read: Vec<GLit> = Vec::new();
-    for r in &gp.rules {
+    for r in gp.rules() {
         use std::hash::BuildHasher;
         let t = tables.of(r.head);
         if !switched[t] {
@@ -675,7 +675,7 @@ fn rewrite_rows(
     // rules and the table's before the table's first rule.
     let mut before_atom: FxHashMap<AtomId, Vec<Atom>> = FxHashMap::default();
     let mut before_rule: FxHashMap<usize, Vec<GroundRule>> = FxHashMap::default();
-    let mut dropped = vec![false; gp.rules.len()];
+    let mut dropped = vec![false; gp.rules().len()];
     let mut fresh = n as AtomId;
     for (seq, &(t, ref classes)) in rewrite.iter().enumerate() {
         // The table's first atom and first rule, found without listing
@@ -683,11 +683,11 @@ fn rewrite_rows(
         let (mut first_atom, mut first_rule) = (AtomId::MAX, usize::MAX);
         for &row in classes.iter().flatten() {
             for &ri in rows.rules(row) {
-                first_atom = first_atom.min(gp.rules[ri].head);
+                first_atom = first_atom.min(gp.rules()[ri].head);
                 first_rule = first_rule.min(ri);
             }
         }
-        let name: Name = format!("$c_{}_{seq}", gp.atoms[first_atom as usize].name).into();
+        let name: Name = format!("$c_{}_{seq}", gp.atoms()[first_atom as usize].name).into();
         let atoms = before_atom.entry(first_atom).or_default();
         let emitted = before_rule.entry(first_rule).or_default();
         // A rule per row, and per rule of each class's first row.
@@ -710,7 +710,7 @@ fn rewrite_rows(
             for &row in class {
                 let body = match rows.rules(row) {
                     &[ri, ..] if row != class[0] => {
-                        let mut body = std::mem::take(&mut gp.rules[ri].body);
+                        let mut body = std::mem::take(&mut gp.rules_mut()[ri].body);
                         body.clear();
                         body.extend_from_slice(rows.context(row));
                         body
@@ -723,7 +723,7 @@ fn rewrite_rows(
                 }
             }
             for &ri in rows.rules(class[0]) {
-                let r = &mut gp.rules[ri];
+                let r = &mut gp.rules_mut()[ri];
                 let mut body = std::mem::take(&mut r.body);
                 body.retain(|l| own[l.atom() as usize] == t);
                 body.insert(0, GLit::Pos(c));
@@ -737,15 +737,14 @@ fn rewrite_rows(
     for a in 0..n as AtomId {
         if let Some(placed) = before_atom.remove(&a) {
             for atom in placed {
-                order.push(gp.atoms.len() as AtomId);
-                gp.atoms.push(atom);
-                gp.kinds.push(AtomKind::Derived);
+                order.push(gp.atoms().len() as AtomId);
+                gp.push_atom(atom, AtomKind::Derived);
             }
         }
         order.push(a);
     }
-    gp.splice_rules(before_rule, &dropped);
-    simplify::renumber(gp, &order)
+    gp.replace_rules(&dropped, before_rule, []);
+    gp.renumber(&order)
 }
 
 /// Whether the compile names a table's classes for its spines ([`on_spines`]).
@@ -891,7 +890,7 @@ fn signature(
     read_start.clear();
     read_start.push(0);
     for &ri in row_rules {
-        for l in gp.rules[ri]
+        for l in gp.rules()[ri]
             .body
             .iter()
             .filter(|l| own[l.atom() as usize] == t)
@@ -913,7 +912,7 @@ fn signature(
     at.clear();
     at.extend_from_slice(&read_start[..of_row.len()]);
     for &ri in row_rules {
-        let r = &gp.rules[ri];
+        let r = &gp.rules()[ri];
         for l in r.body.iter().filter(|l| own[l.atom() as usize] == t) {
             let k = slot[l.atom() as usize] as usize;
             reads[at[k]] = u64::from(r.head) << 1 | u64::from(l.is_positive());
@@ -924,7 +923,7 @@ fn signature(
     // role exactly when they get one number.
     ids.clear();
     for (k, &s) in of_row.iter().enumerate() {
-        let AtomKind::Fact(p) = gp.kinds[s as usize] else {
+        let AtomKind::Fact(p) = gp.kinds()[s as usize] else {
             unreachable!("a table's own atom is a fact")
         };
         let run = &mut reads[read_start[k]..read_start[k + 1]];
@@ -951,7 +950,7 @@ fn signature(
     rules.clear();
     if distinct {
         for &ri in row_rules {
-            let r = &gp.rules[ri];
+            let r = &gp.rules()[ri];
             let start = switches.len();
             switches.extend(
                 r.body
@@ -1020,8 +1019,7 @@ mod tests {
             "{facts} facts: the switches of x were not shared"
         );
         let kept = gp
-            .structure
-            .get()
+            .kept_structure()
             .expect("the grounder keeps the structure");
         assert!(
             **kept == Structure::of(&gp),
