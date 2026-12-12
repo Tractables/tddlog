@@ -176,7 +176,13 @@ pub(in crate::ground) fn implied_clauses(
             if !ok {
                 // No model: every clause is implied, and the compile finds
                 // the empty set of models as it is.
-                return (vec![true; clauses.len()], ImpliedStats::default());
+                return (
+                    vec![true; clauses.len()],
+                    ImpliedStats {
+                        implied: 0,
+                        ..stats
+                    },
+                );
             }
             s.tick_limit = budget.saturating_sub(stats.ticks);
             kept.clear();
@@ -352,5 +358,25 @@ mod tests {
         let (keep, stats) = implied_clauses(n, &clauses);
         assert_eq!(stats.implied as usize, n - 4);
         assert!(keep.iter().zip(&clauses).all(|(&k, c)| k == (c.len() == 2)));
+    }
+
+    /// A CNF whose propagation meets a conflict only once a clause of the
+    /// first window goes in unguarded: the second window finds no model and
+    /// every clause stays, and the stats still count the first window's
+    /// tries, none of them implied, as every clause stays.
+    #[test]
+    fn a_cnf_without_models_keeps_its_clauses_and_counts_its_tries() {
+        // 0 ∨ 1 ∨ 2 ∨ 3 ∨ 4 against ¬0, …, ¬4, then a window's worth of
+        // clauses of five fresh variables and one of four.
+        let mut clauses: Vec<Vec<Lit>> = vec![(0..5).map(|v| 2 * v).collect()];
+        clauses.extend((0..5).map(|v| vec![2 * v + 1]));
+        let mut n = 5;
+        for len in std::iter::repeat_n(5, WINDOW - 1).chain([4]) {
+            clauses.push((n..n + len).map(|v| 2 * v as Lit).collect());
+            n += len;
+        }
+        let (keep, stats) = implied_clauses(n, &clauses);
+        assert_eq!(keep, vec![true; clauses.len()]);
+        assert_eq!((stats.tried, stats.implied), (WINDOW as u64, 0));
     }
 }

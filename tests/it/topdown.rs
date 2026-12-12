@@ -377,3 +377,46 @@ fn a_loop_and_a_cycle_resolved_top_down_nest_past_a_thousand_calls() {
         }
     }
 }
+
+/// A negation that ProbLog calls before a literal written after it binds
+/// its variables reads alike where the recursion is ground from its bound
+/// end (`src/ground/linear.rs`), which schedules the steps of the chain
+/// itself. `p(1,3)` holds by `e(1,2)` and `e(2,3)`. In the first program
+/// `\+ q(Z)` is called with `Z` free: no `q(_)` holds, 0.6 * 0.9^36. In the
+/// second `\+ q(Z,W)` follows the recursive call that binds `Z`: no
+/// `q(2,_)` holds, 0.6. The facts that only the program as written reads
+/// (the other `q`, the edges into 2) make the rewrite the smaller in the
+/// first; in the second the program as written stands. A rule `u :-
+/// p(X,3)` asks `p` with its source free, which the rewrite declines, so
+/// that each program is also answered as written.
+#[test]
+fn a_negation_before_its_binding_reads_alike_from_the_bound_end() {
+    let mut facts = String::from("0.5::e(1,2). 0.5::e(2,3). 0.4::q(2). 0.4::q(2,a).");
+    for k in 5..41 {
+        facts += &format!(" 0.1::q({k}). 0.1::q({k},b). 0.5::e({},2).", k + 5);
+    }
+    facts += " p(X,Y) :- e(X,Y).";
+    for (rule, expected, rewritten) in [
+        (
+            "p(X,Y) :- \\+ q(Z), e(X,Z), p(Z,Y).",
+            0.6 * 0.9f64.powi(36) * 0.25,
+            &["p/2"][..],
+        ),
+        ("p(X,Y) :- p(Z,Y), \\+ q(Z,W), e(X,Z).", 0.6 * 0.25, &[]),
+    ] {
+        let program = format!("{facts} {rule}");
+        let declined = answers(&format!("{program} u :- p(X,3). query(u). query(p(1,3))."));
+        let (_, written) = declined
+            .iter()
+            .find(|(a, _)| a == "p(1,3)")
+            .unwrap_or_else(|| panic!("{rule}: {declined:?}"));
+        assert!(
+            (written - expected).abs() < 1e-9,
+            "{rule}: as written {written} against {expected}"
+        );
+        let asked = format!("{program} query(p(1,3)).");
+        let gp = common::ground(&asked, common::Rows::Classes, false);
+        assert_eq!(gp.stats.from_bound_end, rewritten, "{rule}");
+        assert_answers(&asked, &[("p(1,3)", expected)]);
+    }
+}
