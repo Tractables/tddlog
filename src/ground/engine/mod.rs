@@ -38,7 +38,7 @@ mod walk;
 
 use builtins::callable;
 use compile::{Arg, ILit, IRule, compile_rule, schedule_rule};
-use levels::{ByLevel, Key, Levels, evaluate_by_levels, level_of, levels};
+use levels::{ByLevel, Key, Levels, evaluate_by_levels, levels};
 pub(super) use lists::not_a_list;
 use output::{assemble_program, resolve_queries_and_evidence};
 use relation::Relation;
@@ -465,8 +465,7 @@ impl<'a> Grounder<'a> {
     /// The key of an atom of the stratum grounded level by level.
     fn key_of(&self, id: AtomId) -> Option<Key> {
         let (p, args) = self.args_of(id);
-        let r = *self.by_level.as_ref()?.rank.get(&p)?;
-        Some((level_of(args.last()), r))
+        self.by_level.as_ref()?.key(p, args.last())
     }
 
     /// Whether the atom of `p` that `args` names under `subst` is complete
@@ -475,15 +474,12 @@ impl<'a> Grounder<'a> {
         let Some(b) = &self.by_level else {
             return false;
         };
-        let Some(&r) = b.rank.get(&p) else {
-            return false;
-        };
         let level = match args.last() {
             Some(Arg::Var(v)) => subst[*v as usize],
             Some(Arg::Val(v)) => Some(*v),
             None => None,
         };
-        b.done.is_some_and(|d| (level_of(level.as_ref()), r) <= d)
+        b.done_with(p, level.as_ref())
     }
 
     fn display_atom(&mut self, id: AtomId) -> Atom {

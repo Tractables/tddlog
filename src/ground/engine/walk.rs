@@ -10,7 +10,6 @@ use super::builtins::solutions;
 use super::compile::{
     Arg, Counted, ICollect, IExpr, ILit, IRule, arg_val, bound_at, eval_num, keys, side,
 };
-use super::levels::level_of;
 use super::relation::keyed;
 use super::terms::{NoValue, Val, compare};
 use super::{Derivation, GroundError, Grounder, Part, PredId, lists};
@@ -673,18 +672,11 @@ fn unchecked(g: &Grounder, rule: &IRule, i: usize, at: usize, subst: &[Option<Va
 /// Keeps the ground rule of `rule` that a walk found, its body literals
 /// `body_atoms` under `subst`.
 fn keep_walked(g: &mut Grounder, rule: &IRule, subst: &[Option<Val>], body_atoms: &[GLit]) {
-    let head_args = resolve(&rule.head.1, subst);
-    if let Some(b) = &mut g.by_level
-        && let Some(&r) = b.rank.get(&rule.head.0)
-    {
-        let key = (level_of(head_args.last()), r);
-        if key != b.current {
-            debug_assert!(b.done.is_none_or(|d| key > d), "a head at a key done");
-            b.deferred
-                .entry(key)
-                .or_default()
-                .push((rule.head.0, head_args, body_atoms.to_vec()));
-            return;
+    let mut head_args = resolve(&rule.head.1, subst);
+    if let Some(b) = &mut g.by_level {
+        match b.put_off(rule.head.0, head_args, body_atoms) {
+            Ok(()) => return,
+            Err(args) => head_args = args,
         }
     }
     // The atoms of facts read for the first time, under a demand.

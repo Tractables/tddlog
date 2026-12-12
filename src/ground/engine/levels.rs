@@ -20,12 +20,47 @@ type Instance = (PredId, Vec<Val>, Vec<GLit>);
 
 /// The state of a stratum grounded level by level.
 pub(super) struct ByLevel {
-    pub(super) rank: FxHashMap<PredId, u32>,
+    rank: FxHashMap<PredId, u32>,
     /// The last key completed, and the key being grounded.
-    pub(super) done: Option<Key>,
-    pub(super) current: Key,
-    /// The rule instances whose heads are at later keys.
-    pub(super) deferred: BTreeMap<Key, Vec<Instance>>,
+    done: Option<Key>,
+    current: Key,
+    /// The rule instances whose heads are at later keys
+    /// ([`ByLevel::put_off`]).
+    deferred: BTreeMap<Key, Vec<Instance>>,
+}
+
+impl ByLevel {
+    /// The key of the atom `p(.., last)` where `p` is of the stratum.
+    pub(super) fn key(&self, p: PredId, last: Option<&Val>) -> Option<Key> {
+        Some((level_of(last), *self.rank.get(&p)?))
+    }
+
+    /// Whether the atom `p(.., last)` is of the stratum and its key is
+    /// done.
+    pub(super) fn done_with(&self, p: PredId, last: Option<&Val>) -> bool {
+        self.key(p, last)
+            .is_some_and(|k| self.done.is_some_and(|d| k <= d))
+    }
+
+    /// Puts the instance `p(args) :- body` off where `p` is of the stratum
+    /// and its head is at a key after the one being grounded; gives
+    /// `args` back otherwise, for the instance to be kept now.
+    pub(super) fn put_off(
+        &mut self,
+        p: PredId,
+        args: Vec<Val>,
+        body: &[GLit],
+    ) -> Result<(), Vec<Val>> {
+        let Some(key) = self.key(p, args.last()).filter(|&k| k != self.current) else {
+            return Err(args);
+        };
+        debug_assert!(self.done.is_none_or(|d| key > d), "a head at a key done");
+        self.deferred
+            .entry(key)
+            .or_default()
+            .push((p, args, body.to_vec()));
+        Ok(())
+    }
 }
 
 /// The level of an atom whose last argument is `v`: an integer, the
