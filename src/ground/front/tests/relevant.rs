@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::ground::front::lowering::lower;
 use crate::ground::front::normalize::normalize;

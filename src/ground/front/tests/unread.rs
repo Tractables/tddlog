@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::ground::front::normalize::normalize;
 use crate::syntax::parse_program;
