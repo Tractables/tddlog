@@ -71,12 +71,12 @@
 //! compiled differently, with 2.5 times the work in all.
 //!
 //! Taken where the program is table-shaped, its tables read from the
-//! [`Shape`] the table path grounds ([`crate::ground::front::table`]), each table a
+//! [`TableProgram`] the table path grounds ([`crate::ground::front::table_route`]), each table a
 //! predicate whose head atoms are its values, and its rows sum to one up
 //! to rounding as [`crate::ground::front::normalize`] reads them; the entries must match
 //! the noisy-or to [`TOLERANCE`]. The rewritten program is table-shaped
 //! too, and takes the table path: its shape is made from the program's
-//! ([`Shape::rewritten`]) with each table taken written at its first
+//! ([`TableProgram::rewritten`]) with each table taken written at its first
 //! clause.
 //!
 //! **Tables of one atom.** A two-valued variable written as one atom `x`,
@@ -105,7 +105,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::ground::front::normalize::{SUM_TOLERANCE, whole};
-use crate::ground::front::table::{Shape, Switched};
+use crate::ground::front::table_route::{Switched, TableProgram};
 use crate::ground::{AtomId, AtomKind, GLit, GroundProgram, GroundRule, Prob};
 use crate::syntax::{Annotation, Atom, Clause, HeadChoice, Literal, Program, Term};
 
@@ -195,7 +195,7 @@ pub(in crate::ground) struct Rewritten {
 /// evaluation order `order` (each after the tables it reads), written as
 /// noisy-ors; `None` where there is none to write.
 pub(in crate::ground) fn rewrite(
-    shape: &Shape,
+    shape: &TableProgram,
     order: &[usize],
     program: &Program,
 ) -> Option<Rewritten> {
@@ -218,7 +218,7 @@ pub(in crate::ground) fn rewrite(
     }
     // The candidates: the tables of two values whose parents are
     // candidates, each with its values. A table's parents are the
-    // predicates its rows read ([`Shape::reads`]), and a value is told by
+    // predicates its rows read ([`TableProgram::reads`]), and a value is told by
     // its arguments among the table's two ([`value_of`]), so that no atom
     // is hashed: the detection costs little on the programs it takes
     // nothing from.
@@ -336,7 +336,7 @@ pub(in crate::ground) fn observe(gp: &mut GroundProgram, evidence: &[(Atom, bool
 /// and those taken the parents' values away from `u*`; and a table
 /// observed is taken only where its parents are.
 fn choose(
-    shape: &Shape,
+    shape: &TableProgram,
     order: &[usize],
     program: &Program,
     value: &impl Fn(usize, &Atom) -> Option<usize>,
@@ -774,12 +774,12 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::ground::front::table::ground_rows;
+    use crate::ground::front::table_route::ground_rows;
     use crate::syntax::{Term, parse_program};
 
     /// The program `source` rewritten, as text, and how many tables were.
     /// The rewritten program is table-shaped, and its grounding is the one
-    /// the shape made from `source`'s gives ([`Shape::rewritten`]).
+    /// the shape made from `source`'s gives ([`TableProgram::rewritten`]).
     fn rewritten(source: &str) -> Option<(String, usize)> {
         let program = parse_program(source).unwrap();
         let (p, n) = rewritten_alike(&program)?;
@@ -789,7 +789,7 @@ mod tests {
     /// `program` rewritten, and how many tables were, where its shape
     /// rewritten grounds as the program rewritten does.
     fn rewritten_alike(program: &Program) -> Option<(Program, usize)> {
-        let shape = Shape::of(program)?;
+        let shape = TableProgram::of(program)?;
         let Rewritten {
             written,
             count: n,

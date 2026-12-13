@@ -60,10 +60,10 @@ pub enum GroundError {
     /// deeper terms, as `nat(s(X)) :- nat(X)` does, and would not end.
     Unbounded(String),
     /// A findall that the grounder cannot list as ProbLog does, whichever
-    /// way the program is ground (the grounder's `terms` module).
+    /// way the program is ground (the grounder's `lowering` module).
     Refused(String),
     /// A query, an observation or a call of a predicate that has no
-    /// clauses, which ProbLog refuses too (the grounder's `terms` module).
+    /// clauses, which ProbLog refuses too (the grounder's `lowering` module).
     NoClauses(String),
     /// An arithmetic function undefined at its arguments (a division by
     /// zero, an integer past 64 bits), or a term that is no arithmetic
@@ -742,7 +742,7 @@ fn register_program<'a>(
 
     let strata = stratify(g);
     // A findall reads its goal's tuples once they are complete, in a lower
-    // stratum. The plain program's findalls do ([`super::front::terms`]); the
+    // stratum. The plain program's findalls do ([`super::front::lowering`]); the
     // magic rewrite's demand can close a loop through one, and the plain
     // program is ground then.
     if !norm.counted.is_empty() {

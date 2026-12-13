@@ -1,4 +1,4 @@
-//! Compound terms, lists and findall/3 (`src/ground/front/terms.rs`): answers
+//! Compound terms, lists and findall/3 (`src/ground/front/lowering.rs`): answers
 //! worked out by hand as ProbLog gives them, and the findalls tddlog
 //! refuses rather than answer otherwise than ProbLog. The programs whose
 //! answers ProbLog computed are under `tests/regress/` (`terms_*.pl`) and

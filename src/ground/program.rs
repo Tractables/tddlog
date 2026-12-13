@@ -147,7 +147,7 @@ impl std::ops::Deref for RuleBody<'_> {
 /// The ground rules kept so far, each once, by hash, each by its index in
 /// the rules. A rule is kept without a second copy of it: a set of the
 /// rules themselves cost a copy of each, ace_blockmap_22_03's 182 k
-/// deterministic rows among them ([`super::front::table`]).
+/// deterministic rows among them ([`super::front::table_route`]).
 #[derive(Default)]
 pub(super) struct KeptRules {
     by_hash: ByHash,

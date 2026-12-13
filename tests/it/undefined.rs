@@ -1,4 +1,4 @@
-//! Predicates without clauses (`src/ground/front/terms.rs`): a query, an
+//! Predicates without clauses (`src/ground/front/lowering.rs`): a query, an
 //! observation or a call of one is refused where ProbLog 2.3 refuses it
 //! (its `UnknownClause`, "No clauses found"), and where ProbLog answers,
 //! tddlog gives its answers. tddlog would otherwise read such a

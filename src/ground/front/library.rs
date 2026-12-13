@@ -42,7 +42,7 @@ use std::sync::OnceLock;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::terms::{calls, calls_mut};
+use super::lowering::{calls, calls_mut};
 use crate::syntax::{
     Atom, Builtin, Clause, Compound, Literal, NIL, Name, Program, Term, construct, goal_literal,
 };

@@ -36,7 +36,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Options, SplitBounds, solve_parsed};
 use crate::Error;
-use crate::ground::terms::{ANSWERS, calls};
+use crate::ground::lowering::{ANSWERS, calls};
 use crate::ground::{self, GroundError, GroundOptions};
 use crate::syntax::{Atom, CONS, Clause, Compound, F64, HeadChoice, Literal, NIL, Program, Term};
 

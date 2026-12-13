@@ -429,8 +429,8 @@ pub(super) fn callable(
     let arity = k + n as usize;
     // ProbLog's call/N finds no clauses for a conjunction or a
     // disjunction.
-    let builtin =
-        super::super::front::terms::problog_builtin(&pred, arity) && !matches!(&*pred, "," | ";");
+    let builtin = super::super::front::lowering::problog_builtin(&pred, arity)
+        && !matches!(&*pred, "," | ";");
     if !builtin && &*terms.syms.names[unknown as usize] == "fail" {
         return Ok(false);
     }

@@ -231,7 +231,7 @@ pub(super) fn compile_rule<'a>(
                     (false, false) => ILit::Neg(p, args),
                 });
             }
-            // `V = f(A..)`, its arguments flat ([`super::super::front::terms`]).
+            // `V = f(A..)`, its arguments flat ([`super::super::front::lowering`]).
             Literal::Cmp(CmpOp::Eq, x, y)
                 if x.is_var() && !y.is_ground() && y.as_compound().is_some()
                     || y.is_var() && !x.is_ground() && x.as_compound().is_some() =>

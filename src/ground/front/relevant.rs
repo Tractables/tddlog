@@ -19,8 +19,8 @@
 //! heads before it, and the heads after it are dropped where nothing reads
 //! them, as the ground program would drop them.
 
+use super::lowering::calls;
 use super::normalize::{NormProgram, Sig};
-use super::terms::calls;
 use crate::syntax::Literal;
 use rustc_hash::FxHashSet;
 
@@ -80,8 +80,8 @@ fn note<'a>(sig: Sig<'a>, read: &mut FxHashSet<Sig<'a>>, stack: &mut Vec<Sig<'a>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ground::front::lowering::lower;
     use crate::ground::front::normalize::normalize;
-    use crate::ground::front::terms::lower;
     use crate::syntax::parse_program;
 
     /// The predicates the query reads through a negation, a findall and an

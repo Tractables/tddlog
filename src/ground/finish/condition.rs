@@ -97,7 +97,7 @@ pub struct Conditioned {
     pub into: usize,
     /// Facts of probability one half made the AND or OR gates that the
     /// clauses define them as, which nothing else reads: the relevance
-    /// restriction drops them with their definitions (`ground::finish`).
+    /// restriction drops them with their definitions (`ground::finish_program`).
     pub gates: usize,
     /// The search for the facts every model of the clauses fixes, where it
     /// ran.
@@ -225,7 +225,7 @@ fn conditioned(
 /// the propagation leaves an atom open or unjustified, the evidence cannot
 /// hold, or nothing is conditioned. The UAI 2022 blockmaps are networks
 /// of deterministic tables but for a few dozen rows, whose evidence
-/// settles nearly all of them thus (`ground::finish`).
+/// settles nearly all of them thus (`ground::finish_program`).
 pub(crate) fn settle(gp: &mut GroundProgram) -> Option<(Conditioned, Count)> {
     let observing = observe_lone_query(gp);
     let out = settled(gp, observing);
@@ -252,7 +252,7 @@ fn settled(gp: &mut GroundProgram, observing: bool) -> Option<(Conditioned, Coun
         }
         // Where every rule reads atoms numbered before its head, as the
         // grounder numbers an acyclic program it evaluates in order (the
-        // table route's evaluation order, [`crate::ground::front::table`]), no atom
+        // table route's evaluation order, [`crate::ground::front::table_route`]), no atom
         // depends on itself, and the components are not needed to tell.
         let ordered = gp
             .rules()

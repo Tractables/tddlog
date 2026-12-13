@@ -13,7 +13,7 @@
 //! bottom-up grounder ([`crate::ground::engine`]) evaluates the tables in the order
 //! its stratification visits them, each row's rules in turn; a table of
 //! facts alone is its facts ([`super::normalize::Facts`]), atoms without a
-//! switch or a rule. [`Shape::ground`]
+//! switch or a rule. [`TableProgram::ground`]
 //! builds the grounder's output directly: the same atoms in the same order,
 //! the same rules with the same bodies, the same queries and evidence. It
 //! skips the normalized program, the grounder's rule compilation and body
@@ -26,8 +26,8 @@
 //! generic steps, decided before anything is built. Equality with the
 //! generic grounder's output is tested on every table-shaped example
 //! (`tests` below). [`crate::ground::finish::noisy_or`] reads the tables of the
-//! same [`Shape`], and the shape of the program it writes is made from
-//! this one ([`Shape::rewritten`]).
+//! same [`TableProgram`], and the shape of the program it writes is made from
+//! this one ([`TableProgram::rewritten`]).
 
 use rustc_hash::FxHashMap;
 
@@ -40,7 +40,7 @@ use crate::syntax::{Atom, Clause, HeadChoice, Literal, Program, Term, same_name}
 /// before simplification; `None` where it is not.
 #[cfg(test)]
 pub(in crate::ground) fn ground_rows(program: &Program) -> Option<GroundProgram> {
-    let shape = Shape::of(program)?;
+    let shape = TableProgram::of(program)?;
     let order = shape.evaluation_order()?;
     Some(shape.ground(program, &order))
 }
@@ -77,27 +77,27 @@ fn probabilistic(clause: &Clause) -> bool {
 /// A table-shaped program's predicates, by name and arity, and the clauses
 /// of each table.
 #[derive(Default)]
-pub(in crate::ground) struct Shape<'a> {
+pub(in crate::ground) struct TableProgram<'a> {
     /// The predicates in the order the grounder numbers them: a clause's
     /// head, then its body's atoms, clause by clause.
     names: Vec<&'a str>,
     index: FxHashMap<(&'a str, usize), usize>,
-    /// The predicates of [`Shape::index`] by the address of their names'
+    /// The predicates of [`TableProgram::index`] by the address of their names'
     /// text and their arity. The parser shares one text among the atoms
     /// that spell a name, so an atom finds its predicate here without its
     /// name hashed and compared.
     by_address: FxHashMap<(usize, usize), usize>,
-    /// The clauses of each predicate, in program order ([`Shape::clauses`]).
+    /// The clauses of each predicate, in program order ([`TableProgram::clauses`]).
     /// The switch probabilities of a clause's heads are worked out where it
     /// is ground, not held per clause: a program may show itself no table
     /// only at its last clause, after a tuple each (TPC-H's q1).
     clauses: Lists<Switched<'a>>,
     /// The predicates the clauses of each predicate read, in the order they
-    /// read them ([`Shape::reads`]).
+    /// read them ([`TableProgram::reads`]).
     reads: Lists<usize>,
 }
 
-impl<'a> Shape<'a> {
+impl<'a> TableProgram<'a> {
     /// The shape of `program`, `None` where it is not table-shaped.
     pub(in crate::ground) fn of(program: &'a Program) -> Option<Self> {
         if !program.query_rules.is_empty() {
@@ -113,11 +113,11 @@ impl<'a> Shape<'a> {
         {
             return None;
         }
-        let mut shape = Shape::default();
+        let mut shape = TableProgram::default();
         let mut rows = Vec::with_capacity(program.clauses.len());
         let mut reads = Vec::new();
         let mut last_group = None;
-        // The predicate at each place of the clause before ([`Shape::at`]).
+        // The predicate at each place of the clause before ([`TableProgram::at`]).
         let mut last = Vec::new();
         for clause in &program.clauses {
             // One source clause each: clauses split from a body disjunction
@@ -181,7 +181,7 @@ impl<'a> Shape<'a> {
 
     /// The clauses `rows`, in program order each with its predicate, and
     /// what they read, `reads`, their bodies' predicates clause by clause,
-    /// laid out predicate by predicate ([`Shape::clauses`]).
+    /// laid out predicate by predicate ([`TableProgram::clauses`]).
     fn lay_out(&mut self, rows: &[(usize, Switched<'a>)], reads: &[usize]) {
         let n = self.names.len();
         self.clauses = Lists::new(n, || rows.iter().copied());
@@ -197,7 +197,7 @@ impl<'a> Shape<'a> {
     }
 
     /// The predicate of `atom`, where the program names it: first by the
-    /// address of its name's text ([`Shape::by_address`]).
+    /// address of its name's text ([`TableProgram::by_address`]).
     pub(in crate::ground) fn predicate_of(&self, atom: &Atom) -> Option<usize> {
         let address = (atom.name.as_ptr() as usize, atom.args.len());
         self.by_address
@@ -206,9 +206,9 @@ impl<'a> Shape<'a> {
             .copied()
     }
 
-    /// [`Shape::predicate`] of `atom`, at place `k` of its clause (the
+    /// [`TableProgram::predicate`] of `atom`, at place `k` of its clause (the
     /// head's 0, then its body's), where `last` holds the predicate at each
-    /// place of the clause before and its key in [`Shape::by_address`]. The
+    /// place of the clause before and its key in [`TableProgram::by_address`]. The
     /// rows of a table name the same predicates at the same places, three
     /// of four atoms of blockmap_22_03 (UAI 2022): such an atom's is the one
     /// before, not looked up.
@@ -250,7 +250,7 @@ impl<'a> Shape<'a> {
     /// The shape of `program` with each table that `written` holds clauses
     /// for written as them ([`crate::ground::finish::noisy_or`]): its clauses, each with the
     /// table its body reads (`None` for none), in place of its first clause
-    /// and the rest of its clauses left out. It is the shape [`Shape::of`]
+    /// and the rest of its clauses left out. It is the shape [`TableProgram::of`]
     /// gives the program so written, its clauses numbered in order and its
     /// predicates where each comes first, made from this one: the clauses
     /// kept are not copied, nor are their atoms looked up again, as they
@@ -259,17 +259,17 @@ impl<'a> Shape<'a> {
         self,
         program: &'b Program,
         written: &'b [Option<crate::ground::finish::noisy_or::Written>],
-    ) -> Shape<'b>
+    ) -> TableProgram<'b>
     where
         'a: 'b,
     {
         const NONE: usize = usize::MAX;
         let n = self.names.len();
-        let mut shape = Shape::default();
+        let mut shape = TableProgram::default();
         // Each predicate's number in `shape`, given where it comes first.
         let mut renumbered = vec![NONE; n];
         let names = &self.names;
-        let mut number = |shape: &mut Shape<'b>, p: usize| {
+        let mut number = |shape: &mut TableProgram<'b>, p: usize| {
             if renumbered[p] == NONE {
                 renumbered[p] = shape.names.len();
                 shape.names.push(names[p]);

@@ -9,11 +9,11 @@
 //! each with what it leaves for those after it:
 //!
 //! 1. The front end, from the program to a ground program:
-//!    - `terms` (with `library`): compound terms, lists, findalls and the
+//!    - `lowering` (with `library`): compound terms, lists, findalls and the
 //!      library predicates the program calls lowered to Datalog with three
 //!      built-in literals; `normalize::ordered_heads` then puts the heads
 //!      of each distribution in one order.
-//!    - `table`: a program each of whose clauses is one row of a table is
+//!    - `table_route`: a program each of whose clauses is one row of a table is
 //!      ground from its rows, its noisy-or tables first written as
 //!      noisy-ors (`noisy_or`), and goes on at `finish`. Any other program
 //!      takes the next steps.
@@ -88,10 +88,10 @@ pub(crate) mod tables;
 
 use finish::{aig, condition, contexts, detach, inline, negation, noisy_or, sat, simplify, values};
 pub(crate) use finish::{cover, rows};
-pub(crate) use front::terms;
-use front::{chain, linear, magic, modes, normalize, relevant, table, unread};
-use layout::{eliminate, fact_copies, steps};
+pub(crate) use front::lowering;
+use front::{chain, linear, magic, modes, normalize, relevant, table_route, unread};
 pub(crate) use layout::guards;
+use layout::{eliminate, fact_copies, steps};
 
 pub use aig::SweepStats;
 pub use condition::{Backbones, Conditioned};
@@ -207,7 +207,7 @@ pub fn ground(program: &Program, opts: &GroundOptions) -> Result<GroundProgram, 
     Ok(ground_keeping(program, opts, usize::MAX)?.0)
 }
 
-/// [`ground`], and the program it kept as [`finish`] simplified it before
+/// [`ground`], and the program it kept as [`finish_program`] simplified it before
 /// its views are inlined, where that holds at least `keep` derived atoms:
 /// what [`finish_kept`] finishes under options that differ in
 /// [`GroundOptions::views`] alone, as `auto`'s `decision` trial does
@@ -237,8 +237,8 @@ fn ground_tried(
     keep: usize,
 ) -> Result<(GroundProgram, Option<Simplified>), GroundError> {
     // Compound terms, list predicates and findalls are written as the
-    // Datalog the rest reads, with three built-in literals ([`terms`]).
-    let (program, counted) = terms::lower(program)?;
+    // Datalog the rest reads, with three built-in literals ([`lowering`]).
+    let (program, counted) = lowering::lower(program)?;
     // The heads of the annotated disjunctions in one order that each keeps
     // ([`normalize::ordered_heads`]), so that rows of one distribution
     // written in other orders are found alike.
@@ -246,11 +246,11 @@ fn ground_tried(
     let program: &Program = ordered.as_ref().unwrap_or(&program);
     // A table-shaped program, a Bayesian network as one annotated
     // disjunction per row, is ground as written and its grounding is known
-    // without the generic steps ([`table`]). Its noisy-or tables are first
+    // without the generic steps ([`table_route`]). Its noisy-or tables are first
     // written as noisy-ors where nothing reads their other value
     // ([`noisy_or`]), which leaves the program table-shaped, its shape made
     // from the program's.
-    if let Some(shape) = table::Shape::of(program)
+    if let Some(shape) = table_route::TableProgram::of(program)
         && let Some(order) = shape.evaluation_order()
     {
         let gp = match if opts.noisy_or {
@@ -322,7 +322,7 @@ fn ground_tried(
 }
 
 /// The finished ground program of `norm`, its size as ground, before
-/// [`finish`], and the program kept for [`finish_kept`] where `keep`
+/// [`finish_program`], and the program kept for [`finish_kept`] where `keep`
 /// asks for it ([`ground_keeping`]); [`GroundError::OverBound`] once its
 /// grounding outgrows `bound` ([`engine::ground_normalized`]).
 fn ground_norm(
@@ -462,7 +462,7 @@ fn written_names(program: &Program) -> Arc<FxHashSet<Name>> {
     )
 }
 
-/// `gp` finished under `opts` ([`finish`]), and a copy of it as simplified
+/// `gp` finished under `opts` ([`finish_program`]), and a copy of it as simplified
 /// before its views are inlined where that holds at least `keep` derived
 /// atoms ([`ground_keeping`]).
 fn finish_keeping(
@@ -498,7 +498,7 @@ pub(crate) fn finish_kept(kept: Simplified, opts: &GroundOptions) -> GroundProgr
     finished(kept, opts, opts.views)
 }
 
-/// A ground program as [`finish`] simplified it, up to where it inlines
+/// A ground program as [`finish_program`] simplified it, up to where it inlines
 /// the views: what it does before is the same with the views inlined or
 /// not, so that one simplification serves both ([`ground_keeping`]).
 #[derive(Clone)]
@@ -524,11 +524,11 @@ enum Stage {
 /// dropped where it can hold ([`detach`]), and with
 /// [`GroundOptions::defined`], where it is a CNF over its facts, the facts
 /// of probability one half its clauses define eliminated ([`defined`]).
-fn finish(gp: GroundProgram, opts: &GroundOptions, inline: bool) -> GroundProgram {
+fn finish_program(gp: GroundProgram, opts: &GroundOptions, inline: bool) -> GroundProgram {
     finished(simplified(gp, opts, true), opts, inline)
 }
 
-/// [`finish`]'s simplifications before the views are inlined, the
+/// [`finish_program`]'s simplifications before the views are inlined, the
 /// variables held as bits written over their values where `write_values`
 /// holds.
 fn simplified(mut gp: GroundProgram, opts: &GroundOptions, write_values: bool) -> Simplified {
@@ -583,7 +583,7 @@ fn simplified(mut gp: GroundProgram, opts: &GroundOptions, write_values: bool) -
     Simplified { gp, stage }
 }
 
-/// [`finish`] from where [`simplified`] left the program.
+/// [`finish_program`] from where [`simplified`] left the program.
 fn finished(simplified: Simplified, opts: &GroundOptions, inline: bool) -> GroundProgram {
     let Simplified { mut gp, stage } = simplified;
     gp.options = *opts;
@@ -751,7 +751,7 @@ pub(crate) fn without_linear_recursion(mut gp: GroundProgram) -> GroundProgram {
         return gp;
     }
     let opts = gp.options;
-    finish(gp, &opts, false)
+    finish_program(gp, &opts, false)
 }
 
 /// The program with its derived atoms conditioned on the fact literals
@@ -794,7 +794,7 @@ pub(crate) fn guarded_where(
         views: true,
         ..gp.options
     };
-    Ok(finish(gp, &opts, true))
+    Ok(finish_program(gp, &opts, true))
 }
 
 #[cfg(test)]
@@ -974,7 +974,7 @@ mod tests {
              query(s({n})).\n"
         );
         let program = crate::syntax::parse_program(&source).expect("parses");
-        let (program, counted) = super::terms::lower(&program).expect("lowers");
+        let (program, counted) = super::lowering::lower(&program).expect("lowers");
         let norm = super::normalize::normalize(&program, counted).expect("normalizes");
         let opts = GroundOptions::default();
         let written = std::sync::Arc::default();
@@ -1025,7 +1025,7 @@ mod tests {
     fn a_closure_of_deterministic_facts_keeps_a_rule_per_atom() {
         let source = include_str!("../../tests/regress/certain_closure.pl");
         let program = crate::syntax::parse_program(source).expect("parses");
-        let (lowered, _) = super::terms::lower(&program).expect("lowers");
+        let (lowered, _) = super::lowering::lower(&program).expect("lowers");
         let norm = super::normalize::normalize(&lowered, Default::default()).expect("normalizes");
         let magic = super::magic::rewrite(&norm).expect("rewrites").program;
         let gp = super::engine::ground_normalized(&magic, None).expect("grounds");
@@ -1043,9 +1043,9 @@ mod tests {
     /// levels where its recursion has them, after the magic rewrite,
     /// top-down, and through the whole pipeline.
     fn on_each_route(source: &str) -> Vec<(&'static str, Result<(), super::GroundError>)> {
-        use super::{engine, magic, normalize, terms};
+        use super::{engine, lowering, magic, normalize};
         let program = crate::syntax::parse_program(source).expect("parses");
-        let (lowered, counted) = terms::lower(&program).expect("lowers");
+        let (lowered, counted) = lowering::lower(&program).expect("lowers");
         let norm = normalize::normalize(&lowered, counted).expect("normalizes");
         let mut out = vec![("plain", engine::ground_normalized(&norm, None).map(drop))];
         if let Some(levels) = engine::ground_by_levels(&norm, None).transpose() {
@@ -1235,7 +1235,7 @@ mod tests {
             for (source, refused) in [(unreached, false), (reached, why.is_some())] {
                 let norm = {
                     let parsed = crate::syntax::parse_program(source).expect("parses");
-                    let (lowered, counted) = super::terms::lower(&parsed).expect("lowers");
+                    let (lowered, counted) = super::lowering::lower(&parsed).expect("lowers");
                     super::normalize::normalize(&lowered, counted).expect("normalizes")
                 };
                 let routed = super::route(&norm, None, &mut false).map(drop);

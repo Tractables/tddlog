@@ -1150,7 +1150,7 @@ mod tests {
     fn a_negation_the_demand_leaves_out_routes_top_down_under_a_recursive_demand() {
         let top_down = |source: &str| {
             let p = parse_program(source).unwrap();
-            let (lowered, _) = crate::ground::front::terms::lower(&p).unwrap();
+            let (lowered, _) = crate::ground::front::lowering::lower(&p).unwrap();
             let n = normalize(&lowered, Default::default()).unwrap();
             rewrite(&n).unwrap().top_down
         };
@@ -1200,7 +1200,7 @@ mod tests {
                  step(T) :- between(0, 9, T).\n{rules}\nquery({query}).\n"
             );
             let p = parse_program(&source).unwrap();
-            let (lowered, _) = crate::ground::front::terms::lower(&p).unwrap();
+            let (lowered, _) = crate::ground::front::lowering::lower(&p).unwrap();
             let n = normalize(&lowered, Default::default()).unwrap();
             rewrite(&n).unwrap().top_down
         };

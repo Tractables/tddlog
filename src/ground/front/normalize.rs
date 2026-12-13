@@ -143,7 +143,7 @@ pub(crate) struct NormProgram {
     /// emitted into ground rules.
     pub(crate) control: FxHashSet<(Name, usize)>,
     /// The predicates findalls read, whose derivations the grounder
-    /// counts ([`super::terms`]).
+    /// counts ([`super::lowering`]).
     pub(crate) counted: FxHashSet<(Name, usize)>,
     /// The predicates given by ground facts alone, each with the number of
     /// rules before its first fact, in that order. A rewrite of the program

@@ -170,7 +170,7 @@ the formulation and the projection besides its vtree. The modules, in
 | `auto/` | `auto`'s trials: `mod.rs`, the run of the trials in turns, and what it is handed ready (`Ready`: the program with its views in place, `program`'s, that program conditioned, and `families:0`'s layout); `policy.rs`, which trials a program gets, in order, their weights, and when the families trial weighs its searched layout; `trial.rs`, a trial and what it holds |
 | `syntax/` | lexer, parser, AST; `arguments.rs`, `$N` places in a program's text; `lpad.rs`, an LPAD written for cplint read as the program it holds; `dice/`, a Dice program read as the program its symbolic evaluation writes (`tokens.rs`, `syntax.rs`, `values.rs`, `translate.rs`); `circulette.rs`, a Circulette netlist read as its gates' rules with a fault on each logic gate |
 | `network/` | network files read as programs: `mod.rs`, `read` and the program written from a network's tables; `bif.rs`, `hugin.rs`, `xdsl.rs` (with Ace's `.inst` evidence) and `uai.rs` (with `.evid` evidence and Markov networks), the formats; `xml.rs` and `scan.rs`, what they are read with; `rows.rs`, the rows' rescaling and the probabilities' text |
-| `ground/` | `mod.rs`: the pipeline, `GroundOptions`, `ground`, `finish`; `program.rs`: `GroundProgram`, `GroundStats`, the shared helpers (`Lists`, `named_atoms`, `mix`); `interned.rs`: `Interned`, distinct lists in one buffer; `encoding.rs`: `Encoding`, what a rewrite through indicators records of its copies, links, codes and sibling groups; the passes in order: `terms.rs` (with `library.rs`, ProbLog's library clauses and `call/N`), `table.rs`, `noisy_or.rs`, `normalize.rs`, `relevant.rs`, `unread.rs`, `chain.rs`, `linear.rs`, `magic.rs`, `modes.rs` (ProbLog's call modes), `engine/` (with `lists.rs`, probabilistic findalls, and `topdown.rs`, top-down grounding), `schedule.rs` (body order, shared by the engine and the rewrites), `simplify.rs`, `values.rs` (variables held as bits written over their values), `negation.rs` (negated atoms unfolded), `inline.rs`, `aig.rs` (the and-inverter graph of the gates, structural hashing and SAT sweeping), `structure.rs` (the `Structure` kept with the program) over `exclusive.rs` (the exclusive sets) and `tables.rs` (`Tables`), `contexts.rs`, `rows.rs` (row classes and switch sharing), `cover.rs`, `condition.rs` (with `propagation.rs`, the unit propagation it and `detach.rs` drive, and `renormalize.rs`), `preprocess/` (`backbone.rs` and `sat.rs`, a CDCL solver; `implied.rs`, `defined.rs` with `support.rs`), `detach.rs`; the layouts' rewrites: `eliminate.rs` (linear recursion), `guards.rs` and `steps.rs` (`decision`'s), `fact_copies.rs` (`td`'s separator copies); `deps.rs`: derived SCCs, cyclicity, internal negation, merged components; `shape.rs`: the program's shape, which `auto` picks its trials by |
+| `ground/` | `mod.rs`: the pipeline, `GroundOptions`, `ground`, `finish_program`; `program.rs`: `GroundProgram`, `GroundStats`, the shared helpers (`Lists`, `named_atoms`, `mix`); `interned.rs`: `Interned`, distinct lists in one buffer; `encoding.rs`: `Encoding`, what a rewrite through indicators records of its copies, links, codes and sibling groups; the passes in order: `terms.rs` (with `library.rs`, ProbLog's library clauses and `call/N`), `table.rs`, `noisy_or.rs`, `normalize.rs`, `relevant.rs`, `unread.rs`, `chain.rs`, `linear.rs`, `magic.rs`, `modes.rs` (ProbLog's call modes), `engine/` (with `lists.rs`, probabilistic findalls, and `topdown.rs`, top-down grounding), `schedule.rs` (body order, shared by the engine and the rewrites), `simplify.rs`, `values.rs` (variables held as bits written over their values), `negation.rs` (negated atoms unfolded), `inline.rs`, `aig.rs` (the and-inverter graph of the gates, structural hashing and SAT sweeping), `structure.rs` (the `Structure` kept with the program) over `exclusive.rs` (the exclusive sets) and `tables.rs` (`Tables`), `contexts.rs`, `rows.rs` (row classes and switch sharing), `cover.rs`, `condition.rs` (with `propagation.rs`, the unit propagation it and `detach.rs` drive, and `renormalize.rs`), `preprocess/` (`backbone.rs` and `sat.rs`, a CDCL solver; `implied.rs`, `defined.rs` with `support.rs`), `detach.rs`; the layouts' rewrites: `eliminate.rs` (linear recursion), `guards.rs` and `steps.rs` (`decision`'s), `fact_copies.rs` (`td`'s separator copies); `deps.rs`: derived SCCs, cyclicity, internal negation, merged components; `shape.rs`: the program's shape, which `auto` picks its trials by |
 | `indicators/` | `mod.rs`: `introduce`, which fills the program's `Encoding` through `name` in steps (what the program reads, `Reads`, with the binary reads, `Bits`; the copies, `Copies`; the rules' bodies over them, `Bodies`; the bits' rules; the links, with the tables' rows as their readers' clauses), `clause_links`, and `name` and `name_once`, the copies that the names of `program` and `decision` are read through; `tables.rs`: clause tables; `splits.rs`: table splits and units |
 | `vtree/` | `mod.rs`: `Kind`, `Layout`, `build`; `graph.rs`: interaction graph, its eliminations (min-fill, weighted min-fill, in a given order), an elimination order annealed, the minor-min-width bound, fact orders; `forest.rs`, `cost.rs`: the forest and its layout cost; `td.rs` with `separators.rs` (its separator copies, tested in `tests/copies.rs`), `closed.rs` with `order.rs`, `families.rs` with `nest.rs` (a group's block), `decision.rs` (with the names of its tree's contexts, of the atoms read outside it and of the atoms read beside those): the strategies' layouts; `naming.rs`: `program`'s order, `window_profile`, the order and the boundaries a run is cut into windows by, and `chained`, the wide bodies written as chains along `program`'s order |
 | `tp/` | `mod.rs`: `CompileError`, `Projection`, `Formulation`; `compile.rs`: `Compilation` (in parts: the fixpoint's state, the encoding by variable, the projection's scopes, the dying formulas, the dynamic search's schedule) and `Compiled`, with `ForQueries`, what the query phase takes over; `factoring.rs`, `clauses.rs`, `none_of.rs`, `rows.rs`: rule application, the clause memo, the level-by-level builder, a table's link from its models; `tie.rs`: readers of a clause table tied; `template.rs`: queries answered by another query's formula; `aft.rs`: negation through recursion; `cone.rs`: ancestor cones; `backend.rs`: diagram operations, minimization; `settle.rs`: which of the cuts of `program` and `decision` keep their names, and the copies of the others composed away; `scope.rs`, `projector.rs`: the scopes formulas live on (`VtreeScope`, `ScopeTable`) and the projection of the vtree that makes them; `stats.rs`: the compile's counters; `trace.rs`: `CompileTrace`, each component's compile as a trace records it; `tests/`: the dynamic search, dying formulas, resumption, the primal's update, the clause memo and projection on vtrees of their own |
@@ -462,7 +462,7 @@ literal that never holds; tddlog, which checks predicates, refuses that
 program too.
 
 The grounder lowers the rest
-to the Datalog the passes after it read (`ground/terms.rs`, before
+to the Datalog the passes after it read (`ground/front/lowering.rs`, before
 normalization): a compound with variables in a clause becomes a variable
 and a unification with one functor in the body, which builds the term
 where its arguments are bound and takes it apart where the term is; an
@@ -698,7 +698,7 @@ are skipped. Several steps have a program in `examples/` that shows them.
 
 | step | files | what it does |
 |---|---|---|
-| 0 | `terms.rs`, `library.rs`, `normalize.rs`, `table.rs`, `noisy_or.rs` | compound terms, lists, findall, ProbLog's library clauses and `call/N` lowered to Datalog with built-in literals; the heads of the annotated disjunctions in one order; grounds a table-shaped program from its rows; writes noisy-or tables as noisy-ors |
+| 0 | `lowering.rs`, `library.rs`, `normalize.rs`, `table_route.rs`, `noisy_or.rs` | compound terms, lists, findall, ProbLog's library clauses and `call/N` lowered to Datalog with built-in literals; the heads of the annotated disjunctions in one order; grounds a table-shaped program from its rows; writes noisy-or tables as noisy-ors |
 | 1 | `normalize.rs`, `relevant.rs`, `unread.rs`, `chain.rs` | annotated disjunctions and probabilistic rules to switches and rules; predicates nothing asked reads dropped; arguments no clause reads dropped; transitive closures to linear steps |
 | 2 | `linear.rs` | right-linear recursion grounded from its bound end |
 | 3 | `magic.rs`, `modes.rs` | magic sets: only what the queries and evidence demand is ground; routes calls whose tests or demands depend on ProbLog's call order top-down |
@@ -726,15 +726,15 @@ are skipped. Several steps have a program in `examples/` that shows them.
    table written with each row's values in an order of its own is ground
    as the table written in one order.
 
-   **Table-shaped programs** (`table.rs`). A program whose clauses each
+   **Table-shaped programs** (`front/table_route.rs`). A program whose clauses each
    have ground heads of one predicate and a body of positive ground
    atoms, with ground queries and evidence, no query patterns and no
    cycle among its predicates, is a Bayesian network written one
    annotated disjunction per row (`tddlog --program` of a network;
    `examples/bn_cancer.pl`). What steps 1 to 4 make of it is known from
-   the rows, so `table::Shape::ground` builds that output directly, the
+   the rows, so `table_route::TableProgram::ground` builds that output directly, the
    same atoms in the same order, and simplification onward is shared
-   (`finish`). The shape (`Shape`) is decided before anything is built;
+   (`finish`). The shape (`TableProgram`) is decided before anything is built;
    any other program takes the generic steps. Equality with the generic
    grounding is tested on the table-shaped examples.
 
@@ -753,7 +753,7 @@ are skipped. Several steps have a program in `examples/` that shows them.
    and a program grounds the same with them or without them. A chain of
    such tables is then a chain of views that inline (step 6) into one rule
    per cause. The program written is not built: its shape is made from the
-   source's (`Shape::rewritten`).
+   source's (`TableProgram::rewritten`).
 1. **Normalize** (`normalize.rs`). Each probabilistic clause
    `p1::h1;...;pn::hn :- body` with clause variables V becomes rules
    `hi :- body, swi(V), \+sw1(V), ..., \+sw_{i-1}(V)`. With `S_i` the
