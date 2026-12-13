@@ -10,7 +10,7 @@
 //! diagram of a branch need not keep their values alive.
 //!
 //! `x` conditioned on the cube `C` of fact literals is computed once per
-//! `x` and `C` restricted to the facts `x`'s support may hold ([`Cover`]):
+//! `x` and `C` restricted to the facts `x`'s support may hold ([`CubeCover`]):
 //! the range of fact numbers the support lies in, less a run of facts
 //! within it that the support does not hold. For each rule of `x`, the
 //! cube grows by the fact literals the rule's literals imply under it, to
@@ -103,7 +103,7 @@ const IDLE: usize = 1;
 const IDLE_LEAST: usize = 1 << 16;
 
 /// The most cube literals the pass may copy and look up, per literal of
-/// the program. A cube restricted to an atom's cover ([`Cover`]) holds
+/// the program. A cube restricted to an atom's cover ([`CubeCover`]) holds
 /// every fact of the cube numbered within it, read by the atom or not: on
 /// a Roulette ladder of 3 000 rungs, whose grounding numbers one column's
 /// facts before the other's, each rung's cubes held the other column's
@@ -160,7 +160,7 @@ pub(crate) enum DecisionNode {
 
 /// The value of an atom conditioned on a cube.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Val {
+enum CubeValue {
     True,
     False,
     Lit(GLit),
@@ -298,14 +298,14 @@ enum Phase {
 /// cube.
 #[derive(Clone, Copy)]
 struct Read {
-    val: Val,
+    val: CubeValue,
     part: usize,
 }
 
 impl Read {
     /// No read yet.
     const NONE: Read = Read {
-        val: Val::False,
+        val: CubeValue::False,
         part: usize::MAX,
     };
 }
@@ -425,7 +425,7 @@ fn merge(into: &mut Vec<GLit>, a: &[GLit], b: &[GLit]) {
 struct BodyLit {
     lit: GLit,
     fact: bool,
-    cover: Cover,
+    cover: CubeCover,
 }
 
 /// The facts an atom's support may hold: those numbered `lo..=end` and
@@ -437,23 +437,23 @@ struct BodyLit {
 /// for each literal of that run its cube holds, to the same value: on the
 /// bit-blasted circuits, two frames in five.
 #[derive(Clone, Copy)]
-struct Cover {
+struct CubeCover {
     lo: AtomId,
     end: AtomId,
     start: AtomId,
     hi: AtomId,
 }
 
-impl Cover {
-    const NONE: Cover = Cover {
+impl CubeCover {
+    const NONE: CubeCover = CubeCover {
         lo: AtomId::MAX,
         end: 0,
         start: AtomId::MAX,
         hi: 0,
     };
 
-    fn fact(a: AtomId) -> Cover {
-        Cover {
+    fn fact(a: AtomId) -> CubeCover {
+        CubeCover {
             lo: a,
             end: a,
             start: AtomId::MAX,
@@ -471,12 +471,12 @@ impl Cover {
     /// range less the widest run of facts between them (the last of the
     /// widest). `before` holds, per atom, the number of facts numbered
     /// below it.
-    fn of(iv: &mut [(AtomId, AtomId)], before: &[u32]) -> Cover {
+    fn of(iv: &mut [(AtomId, AtomId)], before: &[u32]) -> CubeCover {
         iv.sort_unstable();
         let Some(&(lo, mut end)) = iv.first() else {
-            return Cover::NONE;
+            return CubeCover::NONE;
         };
-        let mut cover = Cover {
+        let mut cover = CubeCover {
             lo,
             end: AtomId::MAX,
             start: AtomId::MAX,
@@ -510,7 +510,7 @@ impl Cover {
     }
 }
 
-/// The parts of a cube within the two intervals of a [`Cover`].
+/// The parts of a cube within the two intervals of a [`CubeCover`].
 struct Parts(std::ops::Range<usize>, std::ops::Range<usize>);
 
 impl Parts {
@@ -561,7 +561,7 @@ struct Pass<'a> {
     starts: Vec<u32>,
     body: Vec<BodyLit>,
     cubes: Cubes,
-    memo: FxHashMap<(AtomId, u32), Val>,
+    memo: FxHashMap<(AtomId, u32), CubeValue>,
     defs: Vec<Def>,
     /// The bodies of the definitions, each a range of `lits`.
     lits: Vec<GLit>,
@@ -599,7 +599,7 @@ struct Pass<'a> {
 /// where the conditioning applies to `gp`: an acyclic
 /// program without pairs rules in which a rule reads a fact within the
 /// range of one of its derived literals; `None` where it does not.
-fn applicable(gp: &GroundProgram) -> Option<(RulesByHead, Vec<Cover>)> {
+fn applicable(gp: &GroundProgram) -> Option<(RulesByHead, Vec<CubeCover>)> {
     if gp.rules().iter().any(|r| r.pairs) {
         return None;
     }
@@ -609,9 +609,9 @@ fn applicable(gp: &GroundProgram) -> Option<(RulesByHead, Vec<Cover>)> {
         return None;
     }
     let n = gp.num_atoms();
-    let mut cover = vec![Cover::NONE; n];
+    let mut cover = vec![CubeCover::NONE; n];
     for (a, _) in gp.facts() {
-        cover[a as usize] = Cover::fact(a);
+        cover[a as usize] = CubeCover::fact(a);
     }
     let mut before = Vec::with_capacity(n);
     let mut facts = 0;
@@ -630,7 +630,7 @@ fn applicable(gp: &GroundProgram) -> Option<(RulesByHead, Vec<Cover>)> {
                 iv.extend(cover[l.atom() as usize].intervals());
             }
         }
-        cover[a] = Cover::of(&mut iv, &before);
+        cover[a] = CubeCover::of(&mut iv, &before);
     }
     let guarded = |r: &GroundRule| {
         let derived = || r.body.iter().filter(|l| !gp.is_fact(l.atom()));
@@ -691,7 +691,10 @@ pub(in crate::ground) fn condition(gp: &mut GroundProgram) -> Option<()> {
     for &r in &roots {
         values.push(pass.eval(r, empty)?);
     }
-    let roots_kept = roots.iter().zip(&values).all(|(&r, &v)| v == Val::Atom(r));
+    let roots_kept = roots
+        .iter()
+        .zip(&values)
+        .all(|(&r, &v)| v == CubeValue::Atom(r));
     if !pass.changed && roots_kept {
         return None;
     }
@@ -717,14 +720,14 @@ pub(in crate::ground) fn condition(gp: &mut GroundProgram) -> Option<()> {
         }
     }
     for (&r, &v) in roots.iter().zip(&values) {
-        if v == Val::Atom(r) || claimed[r as usize] {
+        if v == CubeValue::Atom(r) || claimed[r as usize] {
             continue;
         }
         match v {
-            Val::True => rules.push(GroundRule::new(r, Vec::new())),
-            Val::False => {}
-            Val::Lit(l) => rules.push(GroundRule::new(r, vec![l])),
-            Val::Atom(a) => rules.push(GroundRule::new(r, vec![GLit::Pos(a)])),
+            CubeValue::True => rules.push(GroundRule::new(r, Vec::new())),
+            CubeValue::False => {}
+            CubeValue::Lit(l) => rules.push(GroundRule::new(r, vec![l])),
+            CubeValue::Atom(a) => rules.push(GroundRule::new(r, vec![GLit::Pos(a)])),
         }
     }
     let gp = &mut *gp;
@@ -816,7 +819,7 @@ impl<'a> Pass<'a> {
 
     /// `x` conditioned on the cube `c`; `None` where the pass gives up or
     /// has made its target.
-    fn eval(&mut self, x: AtomId, c: u32) -> Option<Val> {
+    fn eval(&mut self, x: AtomId, c: u32) -> Option<CubeValue> {
         if let Some(&v) = self.memo.get(&(x, c)) {
             return Some(v);
         }
@@ -858,9 +861,9 @@ impl<'a> Pass<'a> {
     }
 
     /// `b` conditioned on `part`, a cube restricted to `b`'s cover
-    /// ([`Cover::parts`]) and interned as `known` where that is given, or
+    /// ([`CubeCover::parts`]) and interned as `known` where that is given, or
     /// what is needed to know it.
-    fn value(&mut self, b: AtomId, part: &[GLit], known: Option<u32>) -> Result<Val, Need> {
+    fn value(&mut self, b: AtomId, part: &[GLit], known: Option<u32>) -> Result<CubeValue, Need> {
         self.copied += part.len();
         let c = known.unwrap_or_else(|| self.cubes.intern(part));
         self.memo.get(&(b, c)).copied().ok_or(Need(b, c))
@@ -868,12 +871,12 @@ impl<'a> Pass<'a> {
 
     /// Adds to the cube of `f`'s rule what a literal of value `v`,
     /// positive or not, implies; false where that clashes with the cube.
-    fn imply(&self, f: &mut Frame, v: Val, positive: bool) -> bool {
+    fn imply(&self, f: &mut Frame, v: CubeValue, positive: bool) -> bool {
         match v {
-            Val::True => positive,
-            Val::False => !positive,
-            Val::Lit(l) => f.insert(if positive { l } else { l.negated() }),
-            Val::Atom(a) => {
+            CubeValue::True => positive,
+            CubeValue::False => !positive,
+            CubeValue::Lit(l) => f.insert(if positive { l } else { l.negated() }),
+            CubeValue::Atom(a) => {
                 let Some(d) = self.def(a) else {
                     return true;
                 };
@@ -886,7 +889,7 @@ impl<'a> Pass<'a> {
 
     /// Runs frame `f` on until it has its value, or needs one it lacks;
     /// `given` is the value it last needed, where it has just been found.
-    fn advance(&mut self, f: &mut Frame, mut given: Option<Val>) -> Result<Val, Need> {
+    fn advance(&mut self, f: &mut Frame, mut given: Option<CubeValue>) -> Result<CubeValue, Need> {
         let (first, end) = (
             self.heads[f.x as usize] as usize,
             self.heads[f.x as usize + 1] as usize,
@@ -949,7 +952,7 @@ impl<'a> Pass<'a> {
         j: usize,
         n0: usize,
         BodyLit { lit, cover, .. }: BodyLit,
-        given: &mut Option<Val>,
+        given: &mut Option<CubeValue>,
     ) -> Result<bool, Need> {
         let (inner, outer) = (cover.parts(&f.base), cover.parts(&f.extra));
         let n = inner.len() + outer.len();
@@ -995,7 +998,7 @@ impl<'a> Pass<'a> {
         Ok(self.imply(f, v, lit.is_positive()))
     }
 
-    fn build_rule_body(&mut self, f: &mut Frame, start: usize, len: usize) -> Option<Val> {
+    fn build_rule_body(&mut self, f: &mut Frame, start: usize, len: usize) -> Option<CubeValue> {
         // The guards are the literals the rule added to `cx`.
         f.body.clear();
         f.body.extend_from_slice(&f.extra);
@@ -1019,11 +1022,11 @@ impl<'a> Pass<'a> {
                 let read = f.values[j];
                 self.copied += read.part;
                 match (read.val, b.lit.is_positive()) {
-                    (Val::True, false) | (Val::False, true) => {
+                    (CubeValue::True, false) | (CubeValue::False, true) => {
                         clash = true;
                         break;
                     }
-                    (Val::Atom(a), positive) => {
+                    (CubeValue::Atom(a), positive) => {
                         f.reads.push((a, f.under));
                         f.body
                             .push(if positive { GLit::Pos(a) } else { GLit::Neg(a) })
@@ -1039,7 +1042,7 @@ impl<'a> Pass<'a> {
             b.sort_unstable();
             b.dedup();
             if b.is_empty() {
-                return Some(Val::True);
+                return Some(CubeValue::True);
             }
             f.bodies.push(b);
         }
@@ -1048,17 +1051,17 @@ impl<'a> Pass<'a> {
 
     /// The value of a frame whose rules are all read: false without
     /// bodies, the literal or atom of one body of one, else a definition.
-    fn finish(&mut self, f: &mut Frame) -> Val {
+    fn finish(&mut self, f: &mut Frame) -> CubeValue {
         let bodies = &mut f.bodies;
         match &bodies[..] {
-            [] => return Val::False,
+            [] => return CubeValue::False,
             [b] if b.len() == 1 => {
                 let l = b[0];
                 if self.is_fact(l.atom()) {
-                    return Val::Lit(l);
+                    return CubeValue::Lit(l);
                 }
                 if l.is_positive() {
-                    return Val::Atom(l.atom());
+                    return CubeValue::Atom(l.atom());
                 }
             }
             _ => {}
@@ -1067,7 +1070,7 @@ impl<'a> Pass<'a> {
         bodies.dedup();
         let a = self.define(f.x, f.cx, bodies);
         self.keep_reads(f, self.def_of[a as usize]);
-        Val::Atom(a)
+        CubeValue::Atom(a)
     }
 
     /// The guards and reads of frame `f`, whose value is definition `d`,
@@ -1209,11 +1212,11 @@ impl<'a> Pass<'a> {
     /// less-than everywhere, stays where its reads leave it. A frame read
     /// where a rule's later literal clashes made a definition that nothing
     /// reaches.
-    fn inherited(&mut self, roots: &[Val]) -> Vec<(AtomId, u32, u32)> {
+    fn inherited(&mut self, roots: &[CubeValue]) -> Vec<(AtomId, u32, u32)> {
         let nd = self.defs.len();
         let mut context: Vec<Option<Vec<GLit>>> = vec![None; nd];
         for v in roots {
-            if let Val::Atom(a) = v
+            if let CubeValue::Atom(a) = v
                 && let Some(d) = self.def(*a)
             {
                 context[d as usize] = Some(Vec::new());
@@ -1276,7 +1279,7 @@ impl<'a> Pass<'a> {
 
     /// The vtree the cubes the facts were read under give, as described
     /// above; `None` where no fact was read as a guard.
-    fn decisions(&mut self, roots: &[Val]) -> Option<Decisions> {
+    fn decisions(&mut self, roots: &[CubeValue]) -> Option<Decisions> {
         let mut paths = self.inherited(roots);
         paths.sort_unstable();
         paths.dedup();

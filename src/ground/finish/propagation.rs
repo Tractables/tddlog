@@ -45,7 +45,7 @@ impl Gate {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(in crate::ground) enum Val {
+pub(in crate::ground) enum Truth {
     Unknown,
     True,
     False,
@@ -83,7 +83,7 @@ pub(in crate::ground) struct Propagation<'a> {
     pub(in crate::ground) by_head: RulesByHead,
     /// The body literals on each atom, with their rules.
     readers: Lists<(u32, GLit)>,
-    pub(in crate::ground) val: Vec<Val>,
+    pub(in crate::ground) val: Vec<Truth>,
     /// Per rule, its literals not known to hold, and the atom whose value
     /// made one not hold, `u32::MAX` while none has.
     open: Vec<u32>,
@@ -154,7 +154,7 @@ impl<'a> Propagation<'a> {
             live: by_head.iter().map(|rs| rs.len() as u32).collect(),
             by_head,
             readers,
-            val: vec![Val::Unknown; n],
+            val: vec![Truth::Unknown; n],
             set_of,
             sets,
             exhaustive,
@@ -175,9 +175,9 @@ impl<'a> Propagation<'a> {
         a: AtomId,
         holds: bool,
     ) -> Result<(), Contradiction> {
-        let v = if holds { Val::True } else { Val::False };
+        let v = if holds { Truth::True } else { Truth::False };
         match self.val[a as usize] {
-            Val::Unknown => {
+            Truth::Unknown => {
                 self.val[a as usize] = v;
                 self.trail.push(a);
                 Ok(())
@@ -197,8 +197,8 @@ impl<'a> Propagation<'a> {
 
     pub(in crate::ground) fn holds(&self, l: GLit) -> Option<bool> {
         match self.val[l.atom() as usize] {
-            Val::Unknown => None,
-            v => Some((v == Val::True) == l.is_positive()),
+            Truth::Unknown => None,
+            v => Some((v == Truth::True) == l.is_positive()),
         }
     }
 
@@ -321,7 +321,7 @@ impl<'a> Propagation<'a> {
         while self.head < self.trail.len() {
             let a = self.trail[self.head];
             self.head += 1;
-            let holds = self.val[a as usize] == Val::True;
+            let holds = self.val[a as usize] == Truth::True;
             let set = self.set_of[a as usize];
             let derived = self.gp.kinds()[a as usize] == AtomKind::Derived;
             // The counters first, and then what they leave: an atom's
@@ -350,13 +350,13 @@ impl<'a> Propagation<'a> {
                 if self.killer[ri] == u32::MAX {
                     match (self.open[ri], self.val[h as usize]) {
                         (0, _) => self.assign(h, true)?,
-                        (1, Val::False) => self.last_literal_fails(ri)?,
+                        (1, Truth::False) => self.last_literal_fails(ri)?,
                         _ => {}
                     }
                 } else {
                     match (self.live[h as usize], self.val[h as usize]) {
                         (0, _) => self.assign(h, false)?,
-                        (_, Val::True) => self.due.push(h),
+                        (_, Truth::True) => self.due.push(h),
                         _ => {}
                     }
                 }
@@ -405,7 +405,7 @@ impl<'a> Propagation<'a> {
                         1 => {
                             if let Some(&last) = self.sets[set]
                                 .iter()
-                                .find(|&&b| self.val[b as usize] != Val::False)
+                                .find(|&&b| self.val[b as usize] != Truth::False)
                             {
                                 self.assign(last, true)?;
                             }
@@ -431,7 +431,7 @@ impl<'a> Propagation<'a> {
         while self.trail.len() > mark {
             let a = self.trail.pop().expect("above the mark");
             if self.trail.len() < self.head {
-                let holds = self.val[a as usize] == Val::True;
+                let holds = self.val[a as usize] == Truth::True;
                 for &(ri, l) in &self.readers[a as usize] {
                     let ri = ri as usize;
                     if self.killer[ri] == a {
@@ -454,7 +454,7 @@ impl<'a> Propagation<'a> {
                     self.left[set] += 1;
                 }
             }
-            self.val[a as usize] = Val::Unknown;
+            self.val[a as usize] = Truth::Unknown;
         }
         self.head = self.head.min(mark);
     }
@@ -464,11 +464,11 @@ impl<'a> Propagation<'a> {
     /// settled.
     pub(in crate::ground) fn justified(&self, a: AtomId) -> bool {
         match self.val[a as usize] {
-            Val::Unknown => true,
-            Val::True => self.by_head[a as usize]
+            Truth::Unknown => true,
+            Truth::True => self.by_head[a as usize]
                 .iter()
                 .any(|&ri| self.killer[ri] == u32::MAX && self.open[ri] == 0),
-            Val::False => self.live[a as usize] == 0,
+            Truth::False => self.live[a as usize] == 0,
         }
     }
 
@@ -476,7 +476,7 @@ impl<'a> Propagation<'a> {
     /// for a true one, of its live rules with the fewest open literals,
     /// the first open one, to hold; for a false one, likewise, to fail.
     pub(in crate::ground) fn to_justify(&self, a: AtomId) -> (GLit, bool) {
-        let holds = self.val[a as usize] == Val::True;
+        let holds = self.val[a as usize] == Truth::True;
         let ri = *self.by_head[a as usize]
             .iter()
             .filter(|&&ri| self.killer[ri] == u32::MAX)
@@ -493,8 +493,8 @@ impl<'a> Propagation<'a> {
     /// The value assigned to `a`, `None` where it is unknown.
     pub(in crate::ground) fn value(&self, a: AtomId) -> Option<bool> {
         match self.val[a as usize] {
-            Val::Unknown => None,
-            v => Some(v == Val::True),
+            Truth::Unknown => None,
+            v => Some(v == Truth::True),
         }
     }
 
@@ -502,7 +502,7 @@ impl<'a> Propagation<'a> {
     /// derived atom whose one live rule has one open literal, on a fact.
     fn fact_literal(&self, l: GLit) -> Option<(AtomId, bool)> {
         let a = l.atom();
-        if self.val[a as usize] != Val::Unknown {
+        if self.val[a as usize] != Truth::Unknown {
             return None;
         }
         if self.gp.is_fact(a) {
@@ -572,7 +572,7 @@ impl<'a> Propagation<'a> {
             p.gp.kinds()
                 .iter()
                 .enumerate()
-                .filter(|&(a, k)| matches!(k, AtomKind::Fact(_)) && p.val[a] != Val::Unknown)
+                .filter(|&(a, k)| matches!(k, AtomKind::Fact(_)) && p.val[a] != Truth::Unknown)
                 .count()
         };
         let before = known(self);
@@ -592,7 +592,7 @@ impl<'a> Propagation<'a> {
         }
         self.run()?;
         let node = |l: u32| 2 * facts[(l / 2) as usize] + (l & 1);
-        let open = |p: &Self, x: u32| p.val[(x / 2) as usize] == Val::Unknown;
+        let open = |p: &Self, x: u32| p.val[(x / 2) as usize] == Truth::Unknown;
         let implied = found
             .binaries
             .iter()
@@ -618,7 +618,7 @@ impl<'a> Propagation<'a> {
         let mut ends: Vec<(u32, usize)> = Vec::new();
         let mut seen = vec![u32::MAX; self.gp.num_atoms()];
         for (h, rules) in self.by_head.iter().enumerate() {
-            if self.val[h] != Val::False {
+            if self.val[h] != Truth::False {
                 continue;
             }
             for &ri in rules {
@@ -1007,7 +1007,7 @@ mod tests {
                 .expect("a live rule")
         };
         let kill = |p: &mut Propagation, f: usize| {
-            if p.val[f] == Val::Unknown && p.live[h as usize] > 1 {
+            if p.val[f] == Truth::Unknown && p.live[h as usize] > 1 {
                 assert!(p.assign(f as AtomId, false).is_ok());
                 assert!(p.run().is_ok());
             }

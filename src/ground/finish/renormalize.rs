@@ -12,7 +12,7 @@
 
 use rustc_hash::FxHashMap;
 
-use super::propagation::Val;
+use super::propagation::Truth;
 use crate::eval::Count;
 use crate::ground::front::normalize::chain_weights;
 use crate::ground::tables::Tables;
@@ -106,7 +106,7 @@ fn no_head(chains: &[Vec<GLit>], weight_of: &impl Fn(GLit) -> Prob) -> Option<f6
 pub(in crate::ground) fn renormalize(
     gp: &mut GroundProgram,
     tables: &Tables,
-    val: &[Val],
+    val: &[Truth],
 ) -> (usize, Count) {
     let Some(owners) = Owners::of(gp, tables, val) else {
         return (0, Count::ONE);
@@ -149,7 +149,7 @@ const MANY: usize = usize::MAX - 1;
 struct Owners<'a> {
     gp: &'a GroundProgram,
     tables: &'a Tables,
-    val: &'a [Val],
+    val: &'a [Truth],
     kinds: Vec<[bool; 5]>,
     named: Vec<bool>,
     reader: Vec<usize>,
@@ -157,7 +157,7 @@ struct Owners<'a> {
 
 impl<'a> Owners<'a> {
     /// `None` where no row of a table can change.
-    fn of(gp: &'a GroundProgram, tables: &'a Tables, val: &'a [Val]) -> Option<Self> {
+    fn of(gp: &'a GroundProgram, tables: &'a Tables, val: &'a [Truth]) -> Option<Self> {
         let n = gp.num_atoms();
         let num_sets = tables.sets().len();
         let mut o = Owners {
@@ -175,7 +175,7 @@ impl<'a> Owners<'a> {
         for r in gp.rules() {
             let head = if o.false_head(r.head) {
                 FALSE
-            } else if val[r.head as usize] == Val::True {
+            } else if val[r.head as usize] == Truth::True {
                 TRUE
             } else {
                 OPEN
@@ -250,7 +250,7 @@ impl<'a> Owners<'a> {
 
     /// Whether `h` is a derived atom the conditioning made false.
     fn false_head(&self, h: AtomId) -> bool {
-        self.gp.kinds()[h as usize] == AtomKind::Derived && self.val[h as usize] == Val::False
+        self.gp.kinds()[h as usize] == AtomKind::Derived && self.val[h as usize] == Truth::False
     }
 
     /// Whether `a` is one of table `t`'s own facts: a fact not named that
@@ -566,7 +566,7 @@ impl Rewrite {
             if weighed
                 .kept
                 .iter()
-                .any(|&(h, _)| o.val[h as usize] == Val::True)
+                .any(|&(h, _)| o.val[h as usize] == Truth::True)
             {
                 if shared && !mass_first && weighed.kept.len() == 1 {
                     self.true_head(row, &weighed, &mut atoms.known);

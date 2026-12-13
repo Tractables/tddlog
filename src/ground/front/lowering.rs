@@ -64,11 +64,13 @@ pub(crate) const FINDALL_PREFIX: &str = "$fa";
 const NEGATION_PREFIX: &str = "$nt";
 
 /// A predicate, `(name, arity)`.
-pub(crate) type Pred = (Name, usize);
+pub(crate) type NamedPred = (Name, usize);
 
 /// `program` lowered, and the predicates of the cones of its findalls;
 /// the program itself, borrowed, where it has nothing to lower.
-pub(crate) fn lower(program: &Program) -> Result<(Cow<'_, Program>, FxHashSet<Pred>), GroundError> {
+pub(crate) fn lower(
+    program: &Program,
+) -> Result<(Cow<'_, Program>, FxHashSet<NamedPred>), GroundError> {
     if let Some(with) = super::library::added(program) {
         let (lowered, cone) = lower(&with)?;
         return Ok((Cow::Owned(lowered.into_owned()), cone));
@@ -431,10 +433,10 @@ fn spread(program: &mut Program) {
 
 /// The predicates [`spread`] spreads, each with the arity of the compound
 /// at each argument it spreads (`None` at one it keeps).
-fn spread_plan(program: &Program) -> FxHashMap<Pred, Vec<Option<usize>>> {
+fn spread_plan(program: &Program) -> FxHashMap<NamedPred, Vec<Option<usize>>> {
     // Per predicate, per argument: the name and arity of the compound every
     // occurrence so far has there, `None` once one differs.
-    let mut shapes: FxHashMap<Pred, Vec<Option<(Name, usize)>>> = FxHashMap::default();
+    let mut shapes: FxHashMap<NamedPred, Vec<Option<(Name, usize)>>> = FxHashMap::default();
     let mut note = |a: &Atom| {
         let shape = |t: &Term| {
             t.as_compound()
@@ -461,7 +463,7 @@ fn spread_plan(program: &Program) -> FxHashMap<Pred, Vec<Option<usize>>> {
     for r in &program.query_rules {
         calls(&r.body, &mut note);
     }
-    let asked: FxHashSet<Pred> = program
+    let asked: FxHashSet<NamedPred> = program
         .queries
         .iter()
         .chain(&program.evidence)
@@ -469,12 +471,12 @@ fn spread_plan(program: &Program) -> FxHashMap<Pred, Vec<Option<usize>>> {
         .chain(program.query_rules.iter().map(|r| &r.pattern))
         .map(|a| (a.name.clone(), a.args.len()))
         .collect();
-    let mut taken: FxHashSet<Pred> = shapes
+    let mut taken: FxHashSet<NamedPred> = shapes
         .keys()
         .cloned()
         .chain(asked.iter().cloned())
         .collect();
-    let mut preds: Vec<&Pred> = shapes.keys().collect();
+    let mut preds: Vec<&NamedPred> = shapes.keys().collect();
     preds.sort();
     let mut plan = FxHashMap::default();
     for pred in preds {
@@ -534,7 +536,7 @@ struct Lowering<'a, 'p> {
     aux: usize,
     out: Vec<Clause>,
     /// The auxiliary predicates of the findalls, the roots of the cones.
-    cone_roots: Vec<Pred>,
+    cone_roots: Vec<NamedPred>,
 }
 
 impl Lowering<'_, '_> {
@@ -888,12 +890,12 @@ impl Lowering<'_, '_> {
 
 /// The predicates the findalls of `program` read, from `roots`, checked and
 /// their clauses given groups of their own in the order of the source.
-fn cone(program: &mut Program, roots: &[Pred]) -> Result<FxHashSet<Pred>, GroundError> {
+fn cone(program: &mut Program, roots: &[NamedPred]) -> Result<FxHashSet<NamedPred>, GroundError> {
     if roots.is_empty() {
         return Ok(FxHashSet::default());
     }
-    let mut ids: FxHashMap<Pred, usize> = FxHashMap::default();
-    let id = |p: Pred, ids: &mut FxHashMap<Pred, usize>| {
+    let mut ids: FxHashMap<NamedPred, usize> = FxHashMap::default();
+    let id = |p: NamedPred, ids: &mut FxHashMap<NamedPred, usize>| {
         let n = ids.len();
         *ids.entry(p).or_insert(n)
     };
@@ -924,7 +926,7 @@ fn cone(program: &mut Program, roots: &[Pred]) -> Result<FxHashSet<Pred>, Ground
             stack.extend(out[p].iter().copied());
         }
     }
-    let names: Vec<&Pred> = {
+    let names: Vec<&NamedPred> = {
         let mut v = vec![None; n];
         for (p, &i) in &ids {
             v[i] = Some(p);
@@ -958,7 +960,7 @@ fn cone(program: &mut Program, roots: &[Pred]) -> Result<FxHashSet<Pred>, Ground
             "findall over a goal that reads the findall's own clause, through {name}/{arity}"
         )));
     }
-    let cone: FxHashSet<Pred> = (0..n)
+    let cone: FxHashSet<NamedPred> = (0..n)
         .filter(|&p| reached[p])
         .map(|p| names[p].clone())
         .collect();

@@ -1120,7 +1120,7 @@ enum Of {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Lit {
+struct ValueLit {
     of: Of,
     positive: bool,
 }
@@ -1128,7 +1128,7 @@ struct Lit {
 #[derive(Clone, Debug)]
 struct Rule {
     head: u32,
-    body: Vec<Lit>,
+    body: Vec<ValueLit>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1269,7 +1269,7 @@ impl Cone {
                     body: gp.rules()[ri]
                         .body
                         .iter()
-                        .map(|l| Lit {
+                        .map(|l| ValueLit {
                             of: self.place(l.atom()),
                             positive: l.is_positive(),
                         })
@@ -1435,7 +1435,7 @@ impl Expansion<'_> {
             if r.body.iter().any(|l| l.of == of && l.positive != value) {
                 continue;
             }
-            let body: Vec<Lit> = r.body.iter().copied().filter(|l| l.of != of).collect();
+            let body: Vec<ValueLit> = r.body.iter().copied().filter(|l| l.of != of).collect();
             self.work += body.len() + 1;
             under.push(Rule { head: r.head, body });
         }

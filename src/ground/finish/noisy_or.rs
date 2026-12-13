@@ -177,12 +177,12 @@ impl Rows<'_> {
 
 /// A table written as a noisy-or (above): its clauses, each with the table
 /// its body reads (`None` for the leak, which reads none).
-pub(in crate::ground) type Written = Vec<(Clause, Option<usize>)>;
+pub(in crate::ground) type NoisyOrClauses = Vec<(Clause, Option<usize>)>;
 
 /// The noisy-or tables of a program written as noisy-ors ([`rewrite`]).
-pub(in crate::ground) struct Rewritten {
+pub(in crate::ground) struct NoisyOrs {
     /// Per table taken, its clauses.
-    pub(in crate::ground) written: Vec<Option<Written>>,
+    pub(in crate::ground) written: Vec<Option<NoisyOrClauses>>,
     /// How many tables were taken.
     pub(in crate::ground) count: usize,
     /// The program's evidence, an observation of the absent value of a
@@ -198,7 +198,7 @@ pub(in crate::ground) fn rewrite(
     shape: &TableProgram,
     order: &[usize],
     program: &Program,
-) -> Option<Rewritten> {
+) -> Option<NoisyOrs> {
     let n = shape.predicates();
     // The tables a query or an observation depends on, found in `order`
     // reversed, where a table comes before those it reads; the relevance
@@ -292,7 +292,7 @@ pub(in crate::ground) fn rewrite(
                 })
                 .collect()
         });
-    Some(Rewritten {
+    Some(NoisyOrs {
         written,
         count,
         evidence,
@@ -300,7 +300,7 @@ pub(in crate::ground) fn rewrite(
 }
 
 /// `gp`, ground from a program whose noisy-or tables [`rewrite`] wrote,
-/// observing as `evidence`, [`Rewritten::evidence`], says: each
+/// observing as `evidence`, [`NoisyOrs::evidence`], says: each
 /// observation `gp` holds of an absent value moved to the present value,
 /// negated, its atom numbered as `gp` numbers it.
 pub(in crate::ground) fn observe(gp: &mut GroundProgram, evidence: &[(Atom, bool)]) {
@@ -468,7 +468,7 @@ fn write(
     f: Form,
     values: &[Option<[&Atom; 2]>],
     dists: &[[f64; 2]],
-) -> Written {
+) -> NoisyOrClauses {
     let dist = r.dist(dists);
     let of = |p: usize| values[p].expect("a table taken and its parents are candidates");
     let present = of(t)[1 - f.absent];
@@ -790,7 +790,7 @@ mod tests {
     /// rewritten grounds as the program rewritten does.
     fn rewritten_alike(program: &Program) -> Option<(Program, usize)> {
         let shape = TableProgram::of(program)?;
-        let Rewritten {
+        let NoisyOrs {
             written,
             count: n,
             evidence,

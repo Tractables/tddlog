@@ -43,6 +43,7 @@ use std::sync::OnceLock;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::lowering::{calls, calls_mut};
+use super::normalize::Sig;
 use crate::syntax::{
     Atom, Builtin, Clause, Compound, Literal, NIL, Name, Program, Term, construct, goal_literal,
 };
@@ -279,13 +280,11 @@ pub(in crate::ground) fn added(program: &Program) -> Option<Program> {
     Some(with)
 }
 
-type Sig = (&'static str, usize);
-
 fn wanted_library_predicates(
     program: &Program,
     library: &'static Program,
     defined: &FxHashSet<(&str, usize)>,
-) -> (FxHashSet<Sig>, bool) {
+) -> (FxHashSet<Sig<'static>>, bool) {
     // The library's predicates the program does not define, their arities
     // by name.
     let mut offered: FxHashMap<&'static str, Vec<usize>> = FxHashMap::default();
@@ -294,10 +293,10 @@ fn wanted_library_predicates(
     }
     // The library's predicates the program reaches, and whether it calls
     // call/N.
-    let mut wanted: FxHashSet<Sig> = FxHashSet::default();
-    let mut stack: Vec<Sig> = Vec::new();
+    let mut wanted: FxHashSet<Sig<'static>> = FxHashSet::default();
+    let mut stack: Vec<Sig<'static>> = Vec::new();
     let mut any_call = false;
-    let reach = |a: &Atom, wanted: &mut FxHashSet<Sig>, stack: &mut Vec<Sig>| {
+    let reach = |a: &Atom, wanted: &mut FxHashSet<Sig<'static>>, stack: &mut Vec<Sig<'static>>| {
         let (name, arity) = a.signature();
         if let Some((&name, arities)) = offered.get_key_value(name)
             && arities.contains(&arity)
@@ -312,13 +311,13 @@ fn wanted_library_predicates(
             reach(a, &mut wanted, &mut stack);
         });
     }
-    let clauses = |sig: Sig| {
+    let clauses = |sig: Sig<'static>| {
         library
             .clauses
             .iter()
             .filter(move |c| c.heads[0].atom.signature() == sig)
     };
-    let drain = |wanted: &mut FxHashSet<Sig>, stack: &mut Vec<Sig>| {
+    let drain = |wanted: &mut FxHashSet<Sig<'static>>, stack: &mut Vec<Sig<'static>>| {
         while let Some(sig) = stack.pop() {
             for c in clauses(sig) {
                 calls(&c.body, &mut |a| reach(a, wanted, stack));
@@ -340,7 +339,7 @@ fn wanted_library_predicates(
         let mut named = argument_names(program.clauses.iter(), Some(program));
         named.extend(argument_names(reached(), None));
         let named: FxHashSet<&str> = named.into_iter().map(|(p, _)| p).collect();
-        let mut more: Vec<Sig> = offered
+        let mut more: Vec<Sig<'static>> = offered
             .iter()
             .filter(|(name, _)| named.contains(*name))
             .flat_map(|(&name, arities)| arities.iter().map(move |&m| (name, m)))

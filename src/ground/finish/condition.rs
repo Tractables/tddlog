@@ -77,7 +77,7 @@
 //! write half their variables as such gates.
 
 use super::cover::Cover;
-use super::propagation::{Contradiction, Gate, Propagation, Val};
+use super::propagation::{Contradiction, Gate, Propagation, Truth};
 use super::renormalize::renormalize;
 use super::sat::backbone;
 use crate::eval::Count;
@@ -246,7 +246,7 @@ fn settled(gp: &mut GroundProgram, observing: bool) -> Option<(Conditioned, Coun
         p.propagate_evidence(&none).ok()?;
         if !(0..gp.num_atoms()).all(|a| {
             gp.kinds()[a] != AtomKind::Derived
-                || (p.val[a] != Val::Unknown && p.justified(a as AtomId))
+                || (p.val[a] != Truth::Unknown && p.justified(a as AtomId))
         }) {
             return None;
         }
@@ -323,15 +323,16 @@ fn ask_observed_query(gp: &mut GroundProgram) {
 /// query's product: Roulette's motivating chain of 10 000 steps, of which
 /// the observation fixes nothing, takes 2.9 G work units observed and
 /// 7.7 M asked.
-fn fixes_a_fact(gp: &GroundProgram, val: &[Val], certain: &[bool]) -> bool {
+fn fixes_a_fact(gp: &GroundProgram, val: &[Truth], certain: &[bool]) -> bool {
     let mut known = certain.to_vec();
     for &(_, a, _) in &gp.evidence {
         if let Some(a) = a {
             known[a as usize] = true;
         }
     }
-    (0..gp.num_atoms())
-        .any(|a| matches!(gp.kinds()[a], AtomKind::Fact(_)) && val[a] != Val::Unknown && !known[a])
+    (0..gp.num_atoms()).any(|a| {
+        matches!(gp.kinds()[a], AtomKind::Fact(_)) && val[a] != Truth::Unknown && !known[a]
+    })
 }
 
 /// `gp` rewritten on the values `val` the propagation found, `certain` the
@@ -345,7 +346,7 @@ fn fixes_a_fact(gp: &GroundProgram, val: &[Val], certain: &[bool]) -> bool {
 /// conditioned.
 fn rewrite(
     gp: &mut GroundProgram,
-    val: &[Val],
+    val: &[Truth],
     certain: &[bool],
     equal: &[(AtomId, AtomId, bool)],
     gates: &[Gate],
@@ -369,7 +370,7 @@ fn rewrite(
     }
     let (mut out, mut factor) = (Conditioned::default(), Count::ONE);
     for a in 0..gp.num_atoms() {
-        if val[a] == Val::Unknown || known[a] {
+        if val[a] == Truth::Unknown || known[a] {
             continue;
         }
         match gp.kinds()[a] {
@@ -383,9 +384,9 @@ fn rewrite(
     }
     // Fixed facts become certain, their weights a factor of `P(e)`.
     for (kind, &v) in gp.kinds_mut().iter_mut().zip(val) {
-        if let (AtomKind::Fact(p), Val::True | Val::False) = (*kind, v) {
-            factor = (factor * Count::new(p.of(v == Val::True))).normalized();
-            *kind = AtomKind::Fact(if v == Val::True {
+        if let (AtomKind::Fact(p), Truth::True | Truth::False) = (*kind, v) {
+            factor = (factor * Count::new(p.of(v == Truth::True))).normalized();
+            *kind = AtomKind::Fact(if v == Truth::True {
                 Prob::TRUE
             } else {
                 Prob::FALSE
@@ -395,8 +396,8 @@ fn rewrite(
     // Fixed derived atoms are read as their values.
     let old = std::mem::take(gp.rules_mut());
     let fixed = |l: GLit| match (gp.kinds()[l.atom() as usize], val[l.atom() as usize]) {
-        (AtomKind::Derived, Val::True) => Some(l.is_positive()),
-        (AtomKind::Derived, Val::False) => Some(!l.is_positive()),
+        (AtomKind::Derived, Truth::True) => Some(l.is_positive()),
+        (AtomKind::Derived, Truth::False) => Some(!l.is_positive()),
         _ => None,
     };
     // The clauses that define the gates go.
@@ -418,11 +419,11 @@ fn rewrite(
     *gp.rules_mut() = rules;
     if observe {
         for a in 0..gp.num_atoms() {
-            if gp.kinds()[a] == AtomKind::Derived && val[a] != Val::Unknown && !known[a] {
+            if gp.kinds()[a] == AtomKind::Derived && val[a] != Truth::Unknown && !known[a] {
                 gp.evidence.push((
                     gp.atoms()[a].clone(),
                     Some(a as AtomId),
-                    val[a] == Val::True,
+                    val[a] == Truth::True,
                 ));
             }
         }

@@ -20,7 +20,7 @@ use crate::syntax::{Atom, Builtin, Clause, CmpOp, Literal, Term};
 
 /// What a call's argument holds when the call is made.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Arg {
+enum ArgMode {
     /// A free variable.
     Free,
     /// A term that may hold free variables, or a variable that may be
@@ -47,7 +47,7 @@ enum Arg {
 pub(crate) fn tests_unbound(norm: &NormProgram) -> Result<bool, GroundError> {
     let rules_of = norm.rules_by_sig();
     let none = Vars::default();
-    let mut work: Vec<(Sig, Vec<Arg>)> = Vec::new();
+    let mut work: Vec<(Sig, Vec<ArgMode>)> = Vec::new();
     for (a, _) in norm.queries.iter().chain(&norm.evidence) {
         work.push((a.signature(), pattern(a, &none)));
     }
@@ -57,7 +57,7 @@ pub(crate) fn tests_unbound(norm: &NormProgram) -> Result<bool, GroundError> {
         vars.bound.extend(d.atom.vars());
         work.push((d.pattern.signature(), pattern(&d.pattern, &vars)));
     }
-    let mut done: FxHashSet<(Sig, Vec<Arg>)> = FxHashSet::default();
+    let mut done: FxHashSet<(Sig, Vec<ArgMode>)> = FxHashSet::default();
     let mut fires = false;
     while let Some((sig, called)) = work.pop() {
         let Some(rules) = rules_of.get(&sig) else {
@@ -101,16 +101,16 @@ impl Vars {
 /// with its pattern, are pushed to `work`.
 fn unbound_test<'a>(
     rule: &'a Clause,
-    called: &[Arg],
-    work: &mut Vec<(Sig<'a>, Vec<Arg>)>,
+    called: &[ArgMode],
+    work: &mut Vec<(Sig<'a>, Vec<ArgMode>)>,
 ) -> Result<bool, GroundError> {
     let head = &rule.heads[0].atom;
     let mut v = Vars::default();
     for (t, arg) in head.args.iter().zip(called) {
         match arg {
-            Arg::Bound => v.bound.extend(t.vars()),
-            Arg::Partial => v.touched.extend(t.vars()),
-            Arg::Free => {}
+            ArgMode::Bound => v.bound.extend(t.vars()),
+            ArgMode::Partial => v.touched.extend(t.vars()),
+            ArgMode::Free => {}
         }
     }
     // Whether a variable of the body's `i`th literal that is unbound there
@@ -241,13 +241,13 @@ fn bind(lit: &Literal, v: &mut Vars) {
 
 /// The pattern of a call of `atom`: bound where an argument's variables
 /// all are, free where it is a free variable.
-fn pattern(atom: &Atom, v: &Vars) -> Vec<Arg> {
+fn pattern(atom: &Atom, v: &Vars) -> Vec<ArgMode> {
     atom.args
         .iter()
         .map(|t| match t {
-            _ if v.ground(t) => Arg::Bound,
-            Term::Var(x) if v.free(x) => Arg::Free,
-            _ => Arg::Partial,
+            _ if v.ground(t) => ArgMode::Bound,
+            Term::Var(x) if v.free(x) => ArgMode::Free,
+            _ => ArgMode::Partial,
         })
         .collect()
 }

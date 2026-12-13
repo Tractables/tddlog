@@ -99,13 +99,13 @@ const STEPS_FLOOR: u64 = 1 << 22;
 
 /// A literal of the graph: node `n` is `2 n`, its complement `2 n + 1`.
 /// Node 0 is the constant false.
-type Lit = u32;
-const FALSE: Lit = 0;
-const TRUE: Lit = 1;
+type AigLit = u32;
+const FALSE: AigLit = 0;
+const TRUE: AigLit = 1;
 /// The fanins of the constant and of an input.
-const NO: Lit = Lit::MAX;
+const NO: AigLit = AigLit::MAX;
 
-fn node(l: Lit) -> usize {
+fn node(l: AigLit) -> usize {
     (l >> 1) as usize
 }
 
@@ -167,9 +167,9 @@ impl SweepStats {
 /// signature.
 struct Graph {
     /// Each node's fanins; [`NO`] for the constant and the inputs.
-    fanins: Vec<[Lit; 2]>,
+    fanins: Vec<[AigLit; 2]>,
     /// The node of each pair of fanins, the smaller first.
-    strash: FxHashMap<[Lit; 2], Lit>,
+    strash: FxHashMap<[AigLit; 2], AigLit>,
     /// The signatures, `sim[w][n]` of node `n` on word `w`.
     sim: Vec<Vec<u64>>,
 }
@@ -190,20 +190,20 @@ impl Graph {
     }
 
     /// `l`'s values on word `w`.
-    fn value(&self, w: usize, l: Lit) -> u64 {
+    fn value(&self, w: usize, l: AigLit) -> u64 {
         self.sim[w][node(l)] ^ 0u64.wrapping_sub(u64::from(l & 1))
     }
 
-    fn input(&mut self) -> Lit {
+    fn input(&mut self) -> AigLit {
         let n = self.fanins.len();
         self.fanins.push([NO, NO]);
         for (w, word) in self.sim.iter_mut().enumerate() {
             word.push(Self::random(w, n));
         }
-        2 * n as Lit
+        2 * n as AigLit
     }
 
-    fn and(&mut self, a: Lit, b: Lit) -> Lit {
+    fn and(&mut self, a: AigLit, b: AigLit) -> AigLit {
         let (a, b) = (a.min(b), a.max(b));
         if a == FALSE || a ^ 1 == b {
             return FALSE;
@@ -220,14 +220,14 @@ impl Graph {
             let v = self.value(w, a) & self.value(w, b);
             self.sim[w].push(v);
         }
-        let l = 2 * n as Lit;
+        let l = 2 * n as AigLit;
         self.strash.insert([a, b], l);
         l
     }
 
     /// The AND of `lits`, sorted in place: a chain in their order, so that
     /// equal sets of literals are one node.
-    fn and_all(&mut self, lits: &mut Vec<Lit>) -> Lit {
+    fn and_all(&mut self, lits: &mut Vec<AigLit>) -> AigLit {
         lits.sort_unstable();
         lits.dedup();
         if lits.windows(2).any(|w| w[0] ^ 1 == w[1]) {
@@ -249,7 +249,7 @@ impl Graph {
                 v[x] = if value { v[x] | bit } else { v[x] & !bit };
             }
         }
-        let at = |v: &[u64], l: Lit| v[node(l)] ^ 0u64.wrapping_sub(u64::from(l & 1));
+        let at = |v: &[u64], l: AigLit| v[node(l)] ^ 0u64.wrapping_sub(u64::from(l & 1));
         for n in 1..v.len() {
             let [a, b] = self.fanins[n];
             if a != NO {
@@ -350,7 +350,7 @@ impl Cnf {
     fn encode(
         &mut self,
         g: &Graph,
-        l: Lit,
+        l: AigLit,
         budget: &mut u64,
         stats: &mut SweepStats,
     ) -> Option<SatLit> {
@@ -456,7 +456,7 @@ impl Sweep {
 
     /// A literal of an earlier candidate that `l` is proved equal to,
     /// within the search's steps.
-    fn find(&mut self, g: &mut Graph, l: Lit) -> Option<Lit> {
+    fn find(&mut self, g: &mut Graph, l: AigLit) -> Option<AigLit> {
         if self.stopped || self.budget == 0 {
             return None;
         }
@@ -492,7 +492,7 @@ impl Sweep {
             }
             // `l` is `c` where their phases agree, its complement otherwise.
             let c_phase = g.sim[0][c] & 1 == 1;
-            let target = 2 * c as Lit + Lit::from(phase ^ c_phase ^ (l & 1 == 1));
+            let target = 2 * c as AigLit + AigLit::from(phase ^ c_phase ^ (l & 1 == 1));
             // A pair the window tells apart is asked again over the cones
             // down to the facts, where a floor cut them and while that solver
             // proves as many pairs as it tells apart: the window's model may
@@ -529,7 +529,14 @@ impl Sweep {
     /// window's solver or the deep one; `None` where the call gave up. A
     /// model that tells them apart is kept as a counterexample where `keep`
     /// says so. What is proved stays with the solver.
-    fn prove(&mut self, g: &mut Graph, a: Lit, b: Lit, deep: bool, keep: bool) -> Option<bool> {
+    fn prove(
+        &mut self,
+        g: &mut Graph,
+        a: AigLit,
+        b: AigLit,
+        deep: bool,
+        keep: bool,
+    ) -> Option<bool> {
         let cnf = if deep {
             &mut self.deep
         } else {
@@ -704,13 +711,13 @@ pub(crate) fn reduce(gp: &mut GroundProgram, structure: &Structure) -> bool {
     // which the gates are not merged into, and each step's copy of the bit
     // is merged into the first (dice_pmc2 written as recursion: 854 of its
     // 915 gates left were such copies).
-    let mut lit: Vec<Lit> = vec![NO; n];
+    let mut lit: Vec<AigLit> = vec![NO; n];
     let mut owner: Vec<Option<GLit>> = vec![None];
     let mut first_gate: Vec<Option<GLit>> = vec![None];
     // The literal each node is proved equal to, [`NO`] where none: a
     // later gate built as the node is merged as the gate the sweep merged,
     // where the sweep takes it.
-    let mut proved: Vec<Lit> = vec![NO];
+    let mut proved: Vec<AigLit> = vec![NO];
     // The literal each atom is merged into, and the value of each atom
     // proved constant.
     let mut into: Vec<GLit> = (0..n as AtomId).map(GLit::Pos).collect();
@@ -738,7 +745,7 @@ pub(crate) fn reduce(gp: &mut GroundProgram, structure: &Structure) -> bool {
                         i
                     };
                 }
-                body.push(lit[x] ^ Lit::from(!l.is_positive()));
+                body.push(lit[x] ^ AigLit::from(!l.is_positive()));
             }
             terms.push(g.and_all(&mut body) ^ 1);
         }
@@ -753,7 +760,7 @@ pub(crate) fn reduce(gp: &mut GroundProgram, structure: &Structure) -> bool {
         // The atom literal the gate is equal to: the node's first atom,
         // where its graph literal is the gate's or its complement, or the
         // constant.
-        let as_atom = |t: Lit, owner: &[Option<GLit>]| -> Option<GLit> {
+        let as_atom = |t: AigLit, owner: &[Option<GLit>]| -> Option<GLit> {
             owner[node(t)].map(|o| if t & 1 == 0 { o } else { o.negated() })
         };
         if !kept[a as usize] {
@@ -959,7 +966,7 @@ pub(in crate::ground) struct Pruner {
     g: Graph,
     sweep: Sweep,
     /// Each atom's literal in the graph, [`NO`] where it has none yet.
-    lit: Vec<Lit>,
+    lit: Vec<AigLit>,
     /// The nodes the sweep has as candidates.
     added: FxHashSet<usize>,
     /// The level whose gates are built, and its first node.
@@ -986,7 +993,7 @@ impl Pruner {
         self.sweep.stats
     }
 
-    fn slot(&mut self, a: AtomId) -> &mut Lit {
+    fn slot(&mut self, a: AtomId) -> &mut AigLit {
         let a = a as usize;
         if a >= self.lit.len() {
             self.lit.resize(a + 1, NO);
@@ -1016,7 +1023,7 @@ impl Pruner {
     /// The literal of atom `x` read in a body: its own, its value where
     /// `known` gives one (true for an atom true in every world, false for a
     /// complete atom never derived), a new input otherwise.
-    fn read(&mut self, x: AtomId, known: &impl Fn(AtomId) -> Option<bool>) -> Lit {
+    fn read(&mut self, x: AtomId, known: &impl Fn(AtomId) -> Option<bool>) -> AigLit {
         let l = *self.slot(x);
         if l != NO {
             return l;
@@ -1045,10 +1052,10 @@ impl Pruner {
         let mut terms = Vec::with_capacity(bodies.len());
         let mut literals = 0u64;
         for body in bodies {
-            let mut lits: Vec<Lit> = Vec::with_capacity(body.len());
+            let mut lits: Vec<AigLit> = Vec::with_capacity(body.len());
             for l in body.iter() {
                 let x = self.read(l.atom(), known);
-                lits.push(x ^ Lit::from(!l.is_positive()));
+                lits.push(x ^ AigLit::from(!l.is_positive()));
             }
             literals += body.len() as u64;
             terms.push(self.g.and_all(&mut lits) ^ 1);

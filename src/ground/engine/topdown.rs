@@ -75,7 +75,7 @@ use std::sync::{Arc, LazyLock};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::builtins::solutions;
-use super::lists::{self, Step};
+use super::lists::{self, ProofStep};
 use super::terms::{Terms, Val, compare};
 use super::{GroundError, Prob, Weights, ground_normalized};
 use crate::ground::GroundProgram;
@@ -123,10 +123,10 @@ enum K {
     F(u32, u32),
 }
 
-type Key = Rc<[K]>;
+type CallKey = Rc<[K]>;
 
 /// A body literal of a clause.
-enum Lit {
+enum ClauseLit {
     /// A call of a predicate, negated where the flag says so.
     Call(u32, Box<[Tpl]>, bool),
     Unify(Tpl, Tpl),
@@ -148,7 +148,7 @@ struct Collect {
 
 struct Rule {
     args: Box<[Tpl]>,
-    body: Box<[Lit]>,
+    body: Box<[ClauseLit]>,
     vars: u32,
     /// The rule's place in the program, for the errors that name it.
     at: usize,
@@ -190,16 +190,16 @@ enum State {
 type FactIndex = Rc<FxHashMap<Val, Vec<u32>>>;
 
 /// A ground rule: its head and its body's literals, each atom with its sign.
-type GroundRule = (u32, Box<[(bool, u32)]>);
+type ProvedRule = (u32, Box<[(bool, u32)]>);
 
 /// The lists a findall gives ([`lists::collect`]).
-type Lists = Rc<[lists::Listed]>;
+type FoundLists = Rc<[lists::Listed]>;
 
 struct Table {
     pred: u32,
-    call: Key,
-    answers: Vec<(Key, u32)>,
-    known: FxHashSet<Key>,
+    call: CallKey,
+    answers: Vec<(CallKey, u32)>,
+    known: FxHashSet<CallKey>,
     state: State,
     /// The first table of its cycle, where it is open.
     low: u32,
@@ -248,12 +248,12 @@ struct Choice {
     /// alternative and after the last.
     mark: (usize, usize),
     steps: usize,
-    alts: Alts,
+    alts: Untried,
 }
 
 /// A literal's alternatives, from the `next`th on, each unified with the
 /// literal's terms.
-enum Alts {
+enum Untried {
     /// The answers of a table, for a call of `args`.
     Answers {
         table: u32,
@@ -270,7 +270,7 @@ enum Alts {
     /// The solutions of a built-in over `args`, or a findall's lists, its
     /// result the one argument, each with what it reads.
     Solutions {
-        sols: Vec<(Vec<T>, Option<Step>)>,
+        sols: Vec<(Vec<T>, Option<ProofStep>)>,
         next: usize,
         args: Vec<T>,
     },
@@ -353,7 +353,7 @@ struct TopDown<'a> {
     binds: Vec<Option<T>>,
     trail: Vec<u32>,
     tables: Vec<Table>,
-    table_ix: FxHashMap<(u32, Key), u32>,
+    table_ix: FxHashMap<(u32, CallKey), u32>,
     /// The tables each table's resolution called, as `(caller, callee)`.
     reads: FxHashSet<(u32, u32)>,
     /// The first comparison of terms with variables that a call that binds
@@ -366,7 +366,7 @@ struct TopDown<'a> {
     /// of their clauses, and what those clauses' bodies read.
     frames: Vec<Frame>,
     choices: Vec<Choice>,
-    steps: Vec<Step>,
+    steps: Vec<ProofStep>,
     pass: u32,
     /// The answers found so far, all tables', and the literals resolved.
     added: u64,
@@ -380,15 +380,15 @@ struct TopDown<'a> {
     /// By atom, whether it is an answer true in every world: a clause
     /// instance proved it from such atoms alone.
     sure: Vec<bool>,
-    ground: Vec<GroundRule>,
-    ground_ix: FxHashSet<GroundRule>,
+    ground: Vec<ProvedRule>,
+    ground_ix: FxHashSet<ProvedRule>,
     /// The derivations of the atoms of counted predicates and of lists, by
     /// atom: each its clause's group and what its body reads.
-    derivations: FxHashMap<u32, Vec<(u32, Vec<Step>)>>,
+    derivations: FxHashMap<u32, Vec<(u32, Vec<ProofStep>)>>,
     /// The proofs of the atoms findalls read ([`lists::proofs`]).
     proofs: FxHashMap<u32, Rc<[lists::Proof]>>,
     /// The lists of each findall's goal and shared values.
-    collected: FxHashMap<(u32, Box<[Val]>), Lists>,
+    collected: FxHashMap<(u32, Box<[Val]>), FoundLists>,
     /// The predicate of the lists' atoms, and the next one's number.
     states: Option<(u32, i64)>,
     /// The answers, the rules' terms, the derivations' steps and the
@@ -496,20 +496,20 @@ impl<'a> TopDown<'a> {
                 Literal::Pos(a) | Literal::Neg(a) => {
                     let p = self.pred(&a.name, a.args.len());
                     let args = a.args.iter().map(|t| self.tpl(t, &mut vars)).collect();
-                    Lit::Call(p, args, matches!(l, Literal::Neg(_)))
+                    ClauseLit::Call(p, args, matches!(l, Literal::Neg(_)))
                 }
                 Literal::Cmp(CmpOp::Eq, a, b) => {
-                    Lit::Unify(self.tpl(a, &mut vars), self.tpl(b, &mut vars))
+                    ClauseLit::Unify(self.tpl(a, &mut vars), self.tpl(b, &mut vars))
                 }
                 Literal::Cmp(op, a, b) => {
-                    Lit::Cmp(*op, self.tpl(a, &mut vars), self.tpl(b, &mut vars))
+                    ClauseLit::Cmp(*op, self.tpl(a, &mut vars), self.tpl(b, &mut vars))
                 }
-                Literal::Is(v, e) => Lit::Is(self.tpl(v, &mut vars), self.tpl(e, &mut vars)),
+                Literal::Is(v, e) => ClauseLit::Is(self.tpl(v, &mut vars), self.tpl(e, &mut vars)),
                 Literal::Builtin(b, args, negated) => {
                     let args = args.iter().map(|t| self.tpl(t, &mut vars)).collect();
-                    Lit::Builtin(*b, args, *negated)
+                    ClauseLit::Builtin(*b, args, *negated)
                 }
-                Literal::Collect(k) => Lit::Collect(Box::new(Collect {
+                Literal::Collect(k) => ClauseLit::Collect(Box::new(Collect {
                     aux: self.pred(&k.aux, k.arity),
                     shared: k.shared.iter().map(|t| self.tpl(t, &mut vars)).collect(),
                     result: self.tpl(&k.result, &mut vars),
@@ -754,7 +754,7 @@ impl<'a> TopDown<'a> {
     /// The key of the arguments `args`, every variable in them unbound
     /// ([`Self::full`]); `None` where a term with variables is nested deeper
     /// than [`MAX_NESTING`].
-    fn key(args: &[T]) -> Option<Key> {
+    fn key(args: &[T]) -> Option<CallKey> {
         fn walk(t: &T, depth: u32, out: &mut Vec<K>, vars: &mut Vec<u32>) -> Option<()> {
             match t {
                 T::G(v) => out.push(K::G(*v)),
@@ -1136,14 +1136,17 @@ impl<'a> TopDown<'a> {
     /// The next alternative of the latest choice that unifies, and what it
     /// reads; `None` once none is left. Each that does not unify has its
     /// bindings undone to `mark`.
-    fn alternative(&mut self, mark: (usize, usize)) -> Result<Option<Option<Step>>, GroundError> {
+    fn alternative(
+        &mut self,
+        mark: (usize, usize),
+    ) -> Result<Option<Option<ProofStep>>, GroundError> {
         let c = self.choices.len() - 1;
-        let mut alts = std::mem::replace(&mut self.choices[c].alts, Alts::Spent);
+        let mut alts = std::mem::replace(&mut self.choices[c].alts, Untried::Spent);
         let found = loop {
             match &mut alts {
                 // Read as they come: a table of the caller's cycle may gain
                 // answers while the clause is resolved further.
-                Alts::Answers { table, next, args } => {
+                Untried::Answers { table, next, args } => {
                     let Some((key, a)) = self.tables[*table as usize].answers.get(*next).cloned()
                     else {
                         break None;
@@ -1151,10 +1154,10 @@ impl<'a> TopDown<'a> {
                     *next += 1;
                     let answer = self.unkey(&key, args.len());
                     if self.unify_all(args, &answer) {
-                        break Some(Some(Step::Pos(a)));
+                        break Some(Some(ProofStep::Pos(a)));
                     }
                 }
-                Alts::Tuples {
+                Untried::Tuples {
                     pred,
                     tuples,
                     next,
@@ -1167,10 +1170,10 @@ impl<'a> TopDown<'a> {
                     let tuple: Vec<T> = vals.iter().map(|v| T::G(*v)).collect();
                     if self.unify_all(args, &tuple) {
                         let a = self.atom(*pred, vals)?;
-                        break Some(Some(Step::Pos(a)));
+                        break Some(Some(ProofStep::Pos(a)));
                     }
                 }
-                Alts::Solutions { sols, next, args } => {
+                Untried::Solutions { sols, next, args } => {
                     let Some((sol, step)) = sols.get(*next) else {
                         break None;
                     };
@@ -1179,7 +1182,7 @@ impl<'a> TopDown<'a> {
                         break Some(*step);
                     }
                 }
-                Alts::Spent => break None,
+                Untried::Spent => break None,
             }
             self.undo(mark);
         };
@@ -1190,7 +1193,7 @@ impl<'a> TopDown<'a> {
     /// Pushes the choice of the `i`th literal of the clause at hand among
     /// `alts`, the bindings and steps as they stand restored before each
     /// alternative and after the last.
-    fn push(&mut self, i: usize, alts: Alts) {
+    fn push(&mut self, i: usize, alts: Untried) {
         let mark = self.mark();
         self.choices.push(Choice {
             lit: i,
@@ -1201,15 +1204,19 @@ impl<'a> TopDown<'a> {
     }
 
     /// The `i`th literal tries `alts` in turn.
-    fn choose(&mut self, i: usize, alts: Alts) -> Result<Go, GroundError> {
+    fn choose(&mut self, i: usize, alts: Untried) -> Result<Go, GroundError> {
         self.push(i, alts);
         Ok(Go::Retry)
     }
 
     /// The `i`th literal holds once, reading `steps`: the literals after
     /// it are resolved.
-    fn take(&mut self, i: usize, steps: impl IntoIterator<Item = Step>) -> Result<Go, GroundError> {
-        self.push(i, Alts::Spent);
+    fn take(
+        &mut self,
+        i: usize,
+        steps: impl IntoIterator<Item = ProofStep>,
+    ) -> Result<Go, GroundError> {
+        self.push(i, Untried::Spent);
         self.steps.extend(steps);
         Ok(Go::Enter(i + 1))
     }
@@ -1222,7 +1229,7 @@ impl<'a> TopDown<'a> {
         if atoms.iter().any(|&a| self.always(a)) {
             return Ok(Go::Retry);
         }
-        self.take(i, atoms.into_iter().map(Step::Neg))
+        self.take(i, atoms.into_iter().map(ProofStep::Neg))
     }
 
     /// Resolves the `i`th literal of the clause at hand: pushes its choice
@@ -1247,7 +1254,7 @@ impl<'a> TopDown<'a> {
             return Ok(Go::Retry);
         };
         match lit {
-            Lit::Call(p, args, negated) => {
+            ClauseLit::Call(p, args, negated) => {
                 let args: Vec<T> = args.iter().map(|a| Self::inst(a, base)).collect();
                 let p = *p;
                 let kind = self.preds[p as usize].kind;
@@ -1258,7 +1265,7 @@ impl<'a> TopDown<'a> {
                             let tuples = self.fact_matches(p, f, &args);
                             self.choose(
                                 i,
-                                Alts::Tuples {
+                                Untried::Tuples {
                                     pred: p,
                                     tuples,
                                     next: 0,
@@ -1269,7 +1276,7 @@ impl<'a> TopDown<'a> {
                         Kind::Switch => {
                             let vals = self.values(p, &args, rule, "a probabilistic choice")?;
                             let a = self.atom(p, vals)?;
-                            self.take(i, Some(Step::Pos(a)))
+                            self.take(i, Some(ProofStep::Pos(a)))
                         }
                         Kind::Undefined => Ok(Go::Retry),
                     };
@@ -1301,15 +1308,15 @@ impl<'a> TopDown<'a> {
                     Kind::Switch | Kind::Undefined => self.negation(i, Vec::new()),
                 }
             }
-            Lit::Unify(a, b) => {
+            ClauseLit::Unify(a, b) => {
                 let (a, b) = (Self::inst(a, base), Self::inst(b, base));
-                self.push(i, Alts::Spent);
+                self.push(i, Untried::Spent);
                 Ok(match self.unify(&a, &b) {
                     true => Go::Enter(i + 1),
                     false => Go::Retry,
                 })
             }
-            Lit::Cmp(op, a, b) => {
+            ClauseLit::Cmp(op, a, b) => {
                 let a = Self::inst(a, base);
                 let b = Self::inst(b, base);
                 match self.compare(*op, &a, &b, rule)? {
@@ -1317,7 +1324,7 @@ impl<'a> TopDown<'a> {
                     false => Ok(Go::Retry),
                 }
             }
-            Lit::Is(v, e) => {
+            ClauseLit::Is(v, e) => {
                 let e = Self::inst(e, base);
                 let T::G(x) = self.full(&e)? else {
                     return Err(self.unbound(rule, i));
@@ -1327,29 +1334,29 @@ impl<'a> TopDown<'a> {
                     Err(why) => return why.error().map_or(Ok(Go::Retry), Err),
                 };
                 let v = Self::inst(v, base);
-                self.push(i, Alts::Spent);
+                self.push(i, Untried::Spent);
                 Ok(match self.unify(&v, &T::G(x)) {
                     true => Go::Enter(i + 1),
                     false => Go::Retry,
                 })
             }
-            Lit::Builtin(b, args, negated) => {
+            ClauseLit::Builtin(b, args, negated) => {
                 let args: Vec<T> = args.iter().map(|a| Self::inst(a, base)).collect();
                 let args = self.full_all(&args)?;
                 let sols = self.builtin(*b, &args, *negated, rule, i)?;
-                let rank = |r: usize| (!negated).then_some(Step::Rank(r as u32));
+                let rank = |r: usize| (!negated).then_some(ProofStep::Rank(r as u32));
                 let sols = sols.into_iter().enumerate();
                 let sols = sols.map(|(r, sol)| (sol, rank(r))).collect();
                 self.choose(
                     i,
-                    Alts::Solutions {
+                    Untried::Solutions {
                         sols,
                         next: 0,
                         args,
                     },
                 )
             }
-            Lit::Collect(c) => self.collect(rules, i, c, base, rule),
+            ClauseLit::Collect(c) => self.collect(rules, i, c, base, rule),
         }
     }
 
@@ -1386,15 +1393,15 @@ impl<'a> TopDown<'a> {
         let f = self.frames.last().expect("a frame");
         let (rule, base) = (&rules[f.rule as usize], f.base);
         match &rule.body[i] {
-            Lit::Call(_, _, false) => self.choose(
+            ClauseLit::Call(_, _, false) => self.choose(
                 i,
-                Alts::Answers {
+                Untried::Answers {
                     table: u,
                     next: 0,
                     args,
                 },
             ),
-            Lit::Call(p, _, true) => {
+            ClauseLit::Call(p, _, true) => {
                 if self.tables[u as usize].state != State::Complete {
                     let goal = self.show(*p, &args);
                     return Err(GroundError::Unsupported(format!(
@@ -1409,7 +1416,7 @@ impl<'a> TopDown<'a> {
                     .collect();
                 self.negation(i, atoms)
             }
-            Lit::Collect(c) => {
+            ClauseLit::Collect(c) => {
                 args.truncate(c.shared.len());
                 let lists = self.listed(c, rule, Some(u), &args)?;
                 self.lists(i, c, base, &lists)
@@ -1425,9 +1432,15 @@ impl<'a> TopDown<'a> {
         i: usize,
         c: &Collect,
         base: u32,
-        lists: &Lists,
+        lists: &FoundLists,
     ) -> Result<Go, GroundError> {
-        let step = |(positive, a)| if positive { Step::Pos(a) } else { Step::Neg(a) };
+        let step = |(positive, a)| {
+            if positive {
+                ProofStep::Pos(a)
+            } else {
+                ProofStep::Neg(a)
+            }
+        };
         let sols = lists
             .iter()
             .map(|&(l, cond)| (vec![T::G(l)], cond.map(step)));
@@ -1435,7 +1448,7 @@ impl<'a> TopDown<'a> {
         let sols = sols.collect();
         self.choose(
             i,
-            Alts::Solutions {
+            Untried::Solutions {
                 sols,
                 next: 0,
                 args,
@@ -1493,7 +1506,7 @@ impl<'a> TopDown<'a> {
         rule: &Rule,
         u: Option<u32>,
         shared: &[T],
-    ) -> Result<Lists, GroundError> {
+    ) -> Result<FoundLists, GroundError> {
         let mut answers: Vec<(Val, u32)> = Vec::new();
         if let Some(u) = u {
             if self.tables[u as usize].state != State::Complete {
@@ -1949,7 +1962,7 @@ impl<'a> TopDown<'a> {
     /// An answer of table `t` from the instance of a clause of `group`
     /// just proved: the call's terms as bound, read with the body's
     /// `steps`.
-    fn answer(&mut self, t: u32, group: u32, steps: &[Step]) -> Result<(), GroundError> {
+    fn answer(&mut self, t: u32, group: u32, steps: &[ProofStep]) -> Result<(), GroundError> {
         let p = self.tables[t as usize].pred;
         let call = self.frames.last().expect("a frame").call.clone();
         let args = self.full_all(&call)?;
@@ -1976,9 +1989,9 @@ impl<'a> TopDown<'a> {
         // negations that read it.
         if !self.sure[a as usize]
             && steps.iter().all(|s| match *s {
-                Step::Pos(b) => self.always(b),
-                Step::Neg(_) => false,
-                Step::Rank(_) => true,
+                ProofStep::Pos(b) => self.always(b),
+                ProofStep::Neg(_) => false,
+                ProofStep::Rank(_) => true,
             })
         {
             self.sure[a as usize] = true;
@@ -2002,7 +2015,7 @@ impl<'a> TopDown<'a> {
     /// once, and where a findall reads `head`, its derivation by a clause
     /// of `group`: another clause's, or another instance's that reads
     /// other atoms or solutions, is another proof.
-    fn emit(&mut self, head: u32, group: u32, steps: &[Step]) -> Result<(), GroundError> {
+    fn emit(&mut self, head: u32, group: u32, steps: &[ProofStep]) -> Result<(), GroundError> {
         let p = self.atoms[head as usize].0;
         if self.preds[p as usize].counted {
             let derivations = self.derivations.entry(head).or_default();
@@ -2014,9 +2027,9 @@ impl<'a> TopDown<'a> {
         let body: Box<[(bool, u32)]> = steps
             .iter()
             .filter_map(|s| match *s {
-                Step::Pos(a) => Some((false, a)),
-                Step::Neg(a) => Some((true, a)),
-                Step::Rank(_) => None,
+                ProofStep::Pos(a) => Some((false, a)),
+                ProofStep::Neg(a) => Some((true, a)),
+                ProofStep::Rank(_) => None,
             })
             .collect();
         if self.ground_ix.contains(&(head, body.clone())) {
@@ -2167,18 +2180,18 @@ impl<'a> TopDown<'a> {
 /// certain or impossible, an atom of a counted predicate or a list is
 /// derived by its derivations.
 impl lists::Source for TopDown<'_> {
-    fn node(&mut self, a: u32) -> lists::Node {
+    fn node(&mut self, a: u32) -> lists::ProofNode {
         if let Some(t) = self.truth(a) {
             return if t {
-                lists::Node::True
+                lists::ProofNode::True
             } else {
-                lists::Node::False
+                lists::ProofNode::False
             };
         }
         match self.preds[self.atoms[a as usize].0 as usize].kind {
-            Kind::Switch | Kind::Facts(_) => lists::Node::Leaf,
+            Kind::Switch | Kind::Facts(_) => lists::ProofNode::Leaf,
             Kind::Rules | Kind::Undefined => {
-                lists::Node::Derived(self.derivations.remove(&a).unwrap_or_default())
+                lists::ProofNode::Derived(self.derivations.remove(&a).unwrap_or_default())
             }
         }
     }
@@ -2226,12 +2239,12 @@ impl lists::Source for TopDown<'_> {
         self.atom(p, Box::new([Val::Int(n)]))
     }
 
-    fn rule(&mut self, head: u32, body: &[lists::Lit]) -> Result<(), GroundError> {
-        let steps: Vec<Step> = body
+    fn rule(&mut self, head: u32, body: &[lists::SignedAtom]) -> Result<(), GroundError> {
+        let steps: Vec<ProofStep> = body
             .iter()
             .map(|&(positive, a)| match positive {
-                true => Step::Pos(a),
-                false => Step::Neg(a),
+                true => ProofStep::Pos(a),
+                false => ProofStep::Neg(a),
             })
             .collect();
         self.emit(head, 0, &steps)

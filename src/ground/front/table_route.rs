@@ -258,7 +258,7 @@ impl<'a> TableProgram<'a> {
     pub(in crate::ground) fn rewritten<'b>(
         self,
         program: &'b Program,
-        written: &'b [Option<crate::ground::finish::noisy_or::Written>],
+        written: &'b [Option<crate::ground::finish::noisy_or::NoisyOrClauses>],
     ) -> TableProgram<'b>
     where
         'a: 'b,

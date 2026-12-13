@@ -264,7 +264,7 @@ pub(crate) fn normalize(
         a: &'p Atom,
         last: &mut Option<(&'p Name, usize, usize)>,
         place: &mut FxHashMap<(&'p str, usize), usize>,
-        defined: &mut Vec<Defined<'p>>,
+        defined: &mut Vec<PredClauses<'p>>,
     ) -> usize {
         if let Some((name, arity, k)) = *last
             && arity == a.args.len()
@@ -280,10 +280,10 @@ pub(crate) fn normalize(
         k
     }
     /// A predicate, its number of clauses, and whether they are all facts.
-    type Defined<'p> = ((&'p str, usize), usize, bool);
+    type PredClauses<'p> = ((&'p str, usize), usize, bool);
     let mut negated_preds: Vec<(&str, usize)> = Vec::new();
     let mut place: FxHashMap<(&str, usize), usize> = FxHashMap::default();
-    let mut defined: Vec<Defined> = Vec::new();
+    let mut defined: Vec<PredClauses> = Vec::new();
     let mut last = None;
     // The non-ground probabilistic facts, by their predicates' places.
     let mut open_facts: Vec<(usize, f64)> = Vec::new();

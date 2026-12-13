@@ -4,7 +4,7 @@
 //! ([`super::finish::exclusive`]), kept with the program it is of
 //! ([`super::GroundProgram::structure`]).
 
-use super::finish::exclusive::{Found, exclusive_sets};
+use super::finish::exclusive::{SetsFound, exclusive_sets};
 use super::{AtomId, GroundProgram, RulesByHead};
 
 /// What the rewrites read of a ground program's structure: its rules by
@@ -40,7 +40,7 @@ impl Structure {
             "the exclusive sets of a program with rules of pairs"
         );
         let (by_head, sccs, base_of, units) = Self::components(gp);
-        let Found {
+        let SetsFound {
             sets,
             predicate_of,
             atoms_of,

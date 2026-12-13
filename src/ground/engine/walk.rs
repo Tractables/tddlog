@@ -73,20 +73,20 @@ pub(super) fn collect(
 /// certain or impossible, an atom of a counted predicate is derived by its
 /// derivations, and the atoms of its lists by the rules they were given.
 impl lists::Source for Grounder<'_> {
-    fn node(&mut self, a: u32) -> lists::Node {
+    fn node(&mut self, a: u32) -> lists::ProofNode {
         if let Some(t) = self.truth(a) {
             return if t {
-                lists::Node::True
+                lists::ProofNode::True
             } else {
-                lists::Node::False
+                lists::ProofNode::False
             };
         }
         let pred = &self.preds[self.atoms[a as usize].0 as usize];
         if pred.switch.is_some() {
-            return lists::Node::Leaf;
+            return lists::ProofNode::Leaf;
         }
         let derivations = self.derivations.remove(&a).unwrap_or_default();
-        lists::Node::Derived(
+        lists::ProofNode::Derived(
             derivations
                 .into_iter()
                 .map(|d| {
@@ -94,9 +94,9 @@ impl lists::Source for Grounder<'_> {
                         .parts
                         .iter()
                         .filter_map(|p| match *p {
-                            Part::Atom(b) => Some(lists::Step::Pos(b)),
-                            Part::Neg(b) => Some(lists::Step::Neg(b)),
-                            Part::Rank(r) => Some(lists::Step::Rank(r)),
+                            Part::Atom(b) => Some(lists::ProofStep::Pos(b)),
+                            Part::Neg(b) => Some(lists::ProofStep::Neg(b)),
+                            Part::Rank(r) => Some(lists::ProofStep::Rank(r)),
                             Part::None => None,
                         })
                         .collect();
@@ -142,7 +142,7 @@ impl lists::Source for Grounder<'_> {
         }
     }
 
-    fn rule(&mut self, head: u32, body: &[lists::Lit]) -> Result<(), GroundError> {
+    fn rule(&mut self, head: u32, body: &[lists::SignedAtom]) -> Result<(), GroundError> {
         let lits: Vec<GLit> = body
             .iter()
             .map(|&(pos, a)| if pos { GLit::Pos(a) } else { GLit::Neg(a) })

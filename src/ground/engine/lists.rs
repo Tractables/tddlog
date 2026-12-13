@@ -58,11 +58,11 @@ pub(crate) fn not_a_list(what: &str, result: &impl std::fmt::Display) -> GroundE
 }
 
 /// A literal: whether positive, and its atom.
-pub(super) type Lit = (bool, u32);
+pub(super) type SignedAtom = (bool, u32);
 
 /// A list a findall gives, and the literal of the worlds where it is the
 /// list (none where it is the one list).
-pub(super) type Listed = (Val, Option<Lit>);
+pub(super) type Listed = (Val, Option<SignedAtom>);
 
 /// One proof: its place in the order of resolution (the clause, then what
 /// each literal of its body reads, in the clause's order), and the
@@ -70,12 +70,12 @@ pub(super) type Listed = (Val, Option<Lit>);
 #[derive(Clone, Debug)]
 pub(super) struct Proof {
     pub(super) key: Rc<[u32]>,
-    pub(super) lits: Rc<[Lit]>,
+    pub(super) lits: Rc<[SignedAtom]>,
 }
 
 /// What a body literal of a derivation reads, in the clause's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Step {
+pub(super) enum ProofStep {
     Pos(u32),
     Neg(u32),
     /// The rank of the solution of a built-in that enumerates them.
@@ -83,7 +83,7 @@ pub(super) enum Step {
 }
 
 /// An atom, as the proofs that read it see it.
-pub(super) enum Node {
+pub(super) enum ProofNode {
     /// True in every world.
     True,
     /// False in every world.
@@ -91,13 +91,13 @@ pub(super) enum Node {
     /// A probabilistic fact or choice: one proof, itself.
     Leaf,
     /// Derived by rules: each derivation's clause and what its body reads.
-    Derived(Vec<(u32, Vec<Step>)>),
+    Derived(Vec<(u32, Vec<ProofStep>)>),
 }
 
 /// The grounding a findall's lists are made in.
 pub(super) trait Source {
     /// What atom `a` is to a proof.
-    fn node(&mut self, a: u32) -> Node;
+    fn node(&mut self, a: u32) -> ProofNode;
     /// Whether atom `a` is true in every world, or in none.
     fn truth(&mut self, a: u32) -> Option<bool>;
     /// The proofs known of each atom ([`proofs`]).
@@ -109,7 +109,7 @@ pub(super) trait Source {
     /// A new atom, which only the rules given it by [`Source::rule`] derive.
     fn fresh(&mut self) -> Result<u32, GroundError>;
     /// Adds the rule `head :- body`.
-    fn rule(&mut self, head: u32, body: &[Lit]) -> Result<(), GroundError>;
+    fn rule(&mut self, head: u32, body: &[SignedAtom]) -> Result<(), GroundError>;
 }
 
 /// The proofs of atom `a`, in the order of resolution; `what` names the
@@ -140,26 +140,26 @@ fn proofs_on(
     }
     let empty: Rc<[u32]> = Rc::from([]);
     let out: Rc<[Proof]> = match src.node(a) {
-        Node::True => Rc::from([Proof {
+        ProofNode::True => Rc::from([Proof {
             key: empty,
             lits: Rc::from([]),
         }]),
-        Node::False => Rc::from([]),
-        Node::Leaf => Rc::from([Proof {
+        ProofNode::False => Rc::from([]),
+        ProofNode::Leaf => Rc::from([Proof {
             key: empty,
             lits: Rc::from([(true, a)]),
         }]),
-        Node::Derived(derivations) => {
+        ProofNode::Derived(derivations) => {
             path.push(a);
             let mut out: Vec<Proof> = Vec::new();
             for (group, steps) in derivations {
-                let mut partial: Vec<(Vec<u32>, Vec<Lit>)> = vec![(vec![group], Vec::new())];
+                let mut partial: Vec<(Vec<u32>, Vec<SignedAtom>)> = vec![(vec![group], Vec::new())];
                 for step in steps {
                     match step {
-                        Step::Rank(r) => partial.iter_mut().for_each(|(k, _)| k.push(r)),
+                        ProofStep::Rank(r) => partial.iter_mut().for_each(|(k, _)| k.push(r)),
                         // A negation is one literal, but of an atom true in
                         // every world, a proof of no literals, or in none.
-                        Step::Neg(b) => {
+                        ProofStep::Neg(b) => {
                             let truth = match src.truth(b) {
                                 Some(t) => Some(t),
                                 None => {
@@ -176,7 +176,7 @@ fn proofs_on(
                                 None => partial.iter_mut().for_each(|(_, l)| l.push((false, b))),
                             }
                         }
-                        Step::Pos(b) => {
+                        ProofStep::Pos(b) => {
                             let sub = proofs_on(src, b, what, path)?;
                             if partial.len().saturating_mul(sub.len()) > MAX_PROOFS {
                                 path.pop();
@@ -240,7 +240,7 @@ pub(super) fn collect(
         if gather.once() {
             // all/3 reads each solution once, as its atom.
             if let Some(first) = proofs.first() {
-                let lits: Rc<[Lit]> = if proofs.iter().any(|p| p.lits.is_empty()) {
+                let lits: Rc<[SignedAtom]> = if proofs.iter().any(|p| p.lits.is_empty()) {
                     Rc::from([])
                 } else {
                     Rc::from([(true, a)])
@@ -275,9 +275,9 @@ fn lists(
         // A negation alone is its atom's node negated, which ProbLog's
         // sort puts before every other, the last made first.
         let mut made: FxHashMap<u32, i64> = FxHashMap::default();
-        let mut conj: FxHashMap<Vec<Lit>, i64> = FxHashMap::default();
+        let mut conj: FxHashMap<Vec<SignedAtom>, i64> = FxHashMap::default();
         let mut next = 0i64;
-        let mut node = |lits: &[Lit]| -> i64 {
+        let mut node = |lits: &[SignedAtom]| -> i64 {
             let mut last = 0;
             for &(_, a) in lits {
                 last = *made.entry(a).or_insert_with(|| {
@@ -309,7 +309,7 @@ fn lists(
     // of proofs that takes one of them and leaves another holds nowhere,
     // and ProbLog drops it. Each such formula is decided once, where its
     // first proof comes, and the decision kept until its last.
-    let mut formulas: FxHashMap<Vec<Lit>, usize> = FxHashMap::default();
+    let mut formulas: FxHashMap<Vec<SignedAtom>, usize> = FxHashMap::default();
     let mut of: Vec<Option<usize>> = Vec::with_capacity(found.len());
     let mut last: Vec<usize> = Vec::new();
     for (i, (_, proof)) in found.iter().enumerate() {
@@ -328,12 +328,12 @@ fn lists(
         last[f] = i;
         of.push(Some(f));
     }
-    let mut holds: Vec<Option<Lit>> = vec![None; last.len()];
+    let mut holds: Vec<Option<SignedAtom>> = vec![None; last.len()];
     // Each state: the list so far, the formulas decided that come again,
     // and the literal of the worlds it is in.
     // A place: the list so far and the formulas decided that come again.
     type Place = (Vec<Val>, Vec<(usize, bool)>);
-    type State = (Vec<Val>, Vec<(usize, bool)>, Option<Lit>);
+    type State = (Vec<Val>, Vec<(usize, bool)>, Option<SignedAtom>);
     let mut states: Vec<State> = vec![(Vec::new(), Vec::new(), None)];
     for (i, ((value, proof), f)) in found.into_iter().zip(of).enumerate() {
         let Some(f) = f else {
@@ -359,11 +359,11 @@ fn lists(
         };
         let again = last[f] > i;
         // The states reached, each with its ways in.
-        let mut reached: Vec<(Place, Vec<Vec<Lit>>)> = Vec::new();
+        let mut reached: Vec<(Place, Vec<Vec<SignedAtom>>)> = Vec::new();
         let mut at: FxHashMap<Place, usize> = FxHashMap::default();
         for (items, mut decided, cond) in states {
             let known = decided.iter().position(|&(g, _)| g == f);
-            let choices: Vec<(bool, Option<Lit>)> = match known {
+            let choices: Vec<(bool, Option<SignedAtom>)> = match known {
                 Some(k) => {
                     let d = decided[k].1;
                     if !again {
@@ -382,7 +382,7 @@ fn lists(
                 if known.is_none() && again {
                     decided.push((f, d));
                 }
-                let body: Vec<Lit> = cond.into_iter().chain(lit).collect();
+                let body: Vec<SignedAtom> = cond.into_iter().chain(lit).collect();
                 let key = (items, decided);
                 match at.get(&key) {
                     Some(&k) => reached[k].1.push(body),

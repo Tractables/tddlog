@@ -127,7 +127,7 @@ pub(in crate::ground) fn exclusive_sets(
     by_head: &RulesByHead,
     base_of: &[usize],
     sccs: &[Vec<AtomId>],
-) -> Found {
+) -> SetsFound {
     // The class of each atom: its predicate's index if the predicate has
     // other atoms, `usize::MAX` if not.
     let (predicate_of, atoms_of, readers, silent) = predicate_exclusivity(gp, sccs);
@@ -155,7 +155,7 @@ pub(in crate::ground) fn exclusive_sets(
         .filter(|&i| finder.sets.len_of(i) >= 2)
         .map(|i| finder.sets.iter(i).collect())
         .collect();
-    Found {
+    SetsFound {
         sets,
         predicate_of,
         atoms_of,
@@ -794,7 +794,7 @@ fn clash_code(l: GLit, set_of: &[usize], n: usize) -> Option<usize> {
 
 /// What [`exclusive_sets`] finds: the sets, and the predicates it numbers
 /// ([`crate::ground::structure::Structure::predicate_of`]).
-pub(in crate::ground) struct Found {
+pub(in crate::ground) struct SetsFound {
     pub(in crate::ground) sets: Vec<Vec<AtomId>>,
     pub(in crate::ground) predicate_of: Vec<usize>,
     pub(in crate::ground) atoms_of: Vec<usize>,
