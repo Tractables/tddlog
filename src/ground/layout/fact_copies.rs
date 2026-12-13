@@ -2,7 +2,7 @@
 //! it copies by observations.
 //!
 //! A copy is a fact of probability one half, `$sc(i)`, and its ties two
-//! derived atoms, `$st(i, 0) :- $sc(i), \+t.` and `$st(i, 1) :- t,
+//! derived atoms, `$ct(i, 0) :- $sc(i), \+t.` and `$ct(i, 1) :- t,
 //! \+$sc(i).`, which the evidence observes false. Under the ties every copy
 //! equals the fact it stands for, so a formula that reads a copy where it
 //! read the fact is the same function of the program's own facts, and the
@@ -29,7 +29,7 @@ use crate::ground::{AtomId, AtomKind, GLit, GroundProgram, GroundRule, Prob};
 /// The name of the copies' atoms.
 const COPY_NAME: &str = "$sc";
 /// The name of the ties' atoms, two per copy.
-const TIE_NAME: &str = "$st";
+const TIE_NAME: &str = "$ct";
 
 /// One copy to make: of `replaces`, a fact or an earlier copy of the same
 /// call, which the rules of the atoms `readers` read in its place; the
@@ -202,7 +202,7 @@ mod tests {
             (body(&gp, 6), body(&gp, 7)),
             (vec![Pos(5), Neg(0)], vec![Pos(0), Neg(5)])
         );
-        assert_eq!(gp.atoms()[6].to_string(), "'$st'(0,0)");
+        assert_eq!(gp.atoms()[6].to_string(), "'$ct'(0,0)");
         for tie in [6, 7] {
             assert!(gp.evidence.iter().any(|&(_, t, v)| t == Some(tie) && !v));
         }

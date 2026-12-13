@@ -12,7 +12,7 @@
 //! `subquery(G, P, E)` is replaced by `'$sqK'(G, E, P)`, and each answer of
 //! the call is a fact `'$sqK'(g, e, p)`: `g` the instance, `e` the
 //! evidence and `p` the probability. The calls made are the instances of
-//! `'$sqdK'(S) :- L1, ..., Ln.` that the grounding of the program finds
+//! `'$dqK'(S) :- L1, ..., Ln.` that the grounding of the program finds
 //! for that query, `L1` to `Ln` the literals before the call and `S` the
 //! variables of `G` and `E` they bind. One call's answers can let the
 //! literals before another hold, so the calls are found again until no new
@@ -207,7 +207,7 @@ pub(super) fn answered(
         demand.evidence.clear();
         demand.query_rules.clear();
         for (k, c) in made.iter().enumerate() {
-            let head = Atom::new(format!("$sqd{}", k + 1), c.inputs.clone());
+            let head = Atom::new(format!("$dq{}", k + 1), c.inputs.clone());
             let body = demand.clauses[c.at.0].body[..c.at.1].to_vec();
             demand
                 .clauses
@@ -217,7 +217,7 @@ pub(super) fn answered(
         let ground = ground::ground(&demand, &opts)?;
         let mut new = false;
         for (instance, id, _) in &ground.queries {
-            let k: usize = instance.name["$sqd".len()..]
+            let k: usize = instance.name["$dq".len()..]
                 .parse()
                 .expect("a demand's number");
             let call = &mut made[k - 1];

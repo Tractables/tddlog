@@ -170,7 +170,7 @@ impl<'a> Tree<'a> {
         let mut atom_of_context: Vec<AtomId> = vec![AtomId::MAX; contexts.len()];
         for &k in &named_contexts {
             out.push_atom(
-                Atom::new("$cx", vec![Term::Int(i64::from(k))]),
+                Atom::new("$dc", vec![Term::Int(i64::from(k))]),
                 AtomKind::Derived,
             );
             atom_of_context[k as usize] = (out.atoms().len() - 1) as AtomId;

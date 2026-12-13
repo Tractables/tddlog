@@ -73,6 +73,33 @@
 //!    `decision`; `fact_copies` adds the separator copies of `td`'s layout
 //!    (`add_fact_copies`), and `restricted` keeps some of the queries for
 //!    the query split.
+//!
+//! The names the passes make start with `$`, which no user predicate's
+//! name holds; each is made by one pass:
+//!
+//! | name | made by | for |
+//! | --- | --- | --- |
+//! | `$fa`, `$nt`, `$none` | `lowering` | findalls, negations with variables of their own, no value |
+//! | `$call` | `library` | `call/N` |
+//! | `$sw`, `$query` | `normalize` | switches, a query rule's driver |
+//! | `$m` | `magic` | demand predicates |
+//! | `$r` | `linear` | the chains from a bound end |
+//! | `$fl` | `engine::lists` | the states lists are built of |
+//! | `$value` | `negation` | a read fact's alias |
+//! | `$cx` | `contexts` | a choice's fact per context |
+//! | `$c_` | `rows` | a row class |
+//! | `$rn_t`, `$rn_w`, `$rn_s`, `$rn_bad` | `renormalize` | a renormalized row's facts and its failure |
+//! | `$resolvent` | `sat::defined` | resolvents |
+//! | `$via` | `eliminate` | labels |
+//! | `$gd` | `guards` | guards |
+//! | `$st` | `steps` | the links of a chain of steps |
+//! | `$sc`, `$ct` | `fact_copies` | separator copies and their ties |
+//!
+//! Made outside the grounder: before it, the parser's `$choice_N`,
+//! `$findall_goal`, `$aggregate` and `$set_sw`, and `$sq`, `$dq`
+//! (`crate::solve`'s subqueries); after it, `$v`, `$d`, `$c`, `$b`
+//! (`crate::indicators`), `$dc`, `$cj` (`crate::vtree`'s `decision` and
+//! `naming`), and `$wq`, `$wr`, `$ws`, `$wf` (`crate::solve`'s windows).
 
 pub(crate) mod deps;
 mod encoding;

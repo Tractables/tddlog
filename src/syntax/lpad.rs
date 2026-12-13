@@ -315,7 +315,7 @@ fn switches(
     let mut text: String = values.iter().map(|v| format!("{v}.\n")).collect();
     for (at, args) in set_sw {
         match args.as_slice() {
-            [s, _] => text.push_str(&format!("'$sw'({s}).\n")),
+            [s, _] => text.push_str(&format!("'$set_sw'({s}).\n")),
             _ => return Err((*at, "set_sw/1, which sets no probabilities".into())),
         }
     }
@@ -328,7 +328,7 @@ fn switches(
             .filter(|a| &*a.name == name)
             .collect()
     };
-    let (facts, sws) = (facts("values"), facts("$sw"));
+    let (facts, sws) = (facts("values"), facts("$set_sw"));
     let mut out = Vec::new();
     for (k, ((at, args), sw)) in set_sw.iter().zip(&sws).enumerate() {
         let s = &sw.args[0];

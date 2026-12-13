@@ -337,7 +337,7 @@ fn decision_names_the_contexts_and_values_of_a_mux_tree() {
         .iter()
         .map(|i| run.ground.atoms()[i.atom as usize].to_string())
         .collect();
-    let contexts = named.iter().filter(|a| a.contains("$cx")).count();
+    let contexts = named.iter().filter(|a| a.contains("$dc")).count();
     assert!(contexts >= 7, "{named:?}");
     assert!(named.len() > contexts, "no value bit named: {named:?}");
     assert_answers(
