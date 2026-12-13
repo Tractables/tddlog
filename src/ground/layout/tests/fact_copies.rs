@@ -1,4 +1,3 @@
-
 use super::*;
 
 /// A program over atoms named `names`, the first `facts` of them facts

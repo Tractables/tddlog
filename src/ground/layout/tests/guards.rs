@@ -1,4 +1,3 @@
-
 use crate::GroundOptions;
 
 /// `source` ground with its views in place, as `decision` grounds it,
