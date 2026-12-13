@@ -1,4 +1,4 @@
-//! Shared switches (src/ground/rows.rs) on a network whose tables repeat
+//! Shared switches (src/ground/finish/rows.rs) on a network whose tables repeat
 //! parameters: the answers against an enumeration of its worlds under the
 //! strategies and groundings `tests/it/examples.rs` runs, and which tables
 //! share their switches.

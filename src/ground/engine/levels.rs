@@ -244,7 +244,7 @@ pub(super) fn evaluate_by_levels(
     g: &mut Grounder,
     stratum: &[PredId],
     lv: Levels,
-    pruner: &mut super::super::aig::Pruner,
+    pruner: &mut super::super::finish::aig::Pruner,
 ) -> usize {
     let rule_ids = rules_of(g, stratum);
     // The rules, as places in `rule_ids`, and the literals that read each
@@ -317,7 +317,7 @@ pub(super) fn evaluate_by_levels(
 
 fn prune_key(
     g: &mut Grounder,
-    pruner: &mut super::super::aig::Pruner,
+    pruner: &mut super::super::finish::aig::Pruner,
     level: i64,
     group: &[PredId],
     start: &[usize],

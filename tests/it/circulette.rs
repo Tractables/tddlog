@@ -195,7 +195,7 @@ fn compiled(text: &str, strategy: Strategy) -> (usize, Vec<(String, f64)>) {
 /// of 2203 to 8328 pairs, and `td`'s two writings differed 3.8 times; at
 /// eight bits one writing took 1.5 s and the other over 300 s. The queried
 /// cubes now shape no layout and keep no atom (`QueriedCubes` in
-/// `src/ground/shape.rs`, and the aliasing). `td` still breaks the ties of
+/// `src/ground/layout/shape.rs`, and the aliasing). `td` still breaks the ties of
 /// its elimination by the atoms' numbers, and its two writings differ 1.5
 /// times here. `closed` takes the components in the grounder's order,
 /// which here follows the writing: 94 pairs low bit first, 805 high bit

@@ -381,7 +381,7 @@ fn a_loop_and_a_cycle_resolved_top_down_nest_past_a_thousand_calls() {
 
 /// A negation that ProbLog calls before a literal written after it binds
 /// its variables reads alike where the recursion is ground from its bound
-/// end (`src/ground/linear.rs`), which schedules the steps of the chain
+/// end (`src/ground/front/linear.rs`), which schedules the steps of the chain
 /// itself. `p(1,3)` holds by `e(1,2)` and `e(2,3)`. In the first program
 /// `\+ q(Z)` is called with `Z` free: no `q(_)` holds, 0.6 * 0.9^36. In the
 /// second `\+ q(Z,W)` follows the recursive call that binds `Z`: no

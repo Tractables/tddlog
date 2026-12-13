@@ -1,7 +1,7 @@
 % Reachability from node 1 over a graph with cycles. The paths are one
 % recursive component whose rules each read one of its atoms, positively,
 % which every strategy compiles written without recursion by vertex
-% elimination (src/ground/eliminate.rs): the atoms path(1,Y) are eliminated
+% elimination (src/ground/layout/eliminate.rs): the atoms path(1,Y) are eliminated
 % one at a time, as in Floyd and Warshall's algorithm, and each is defined
 % from the atoms eliminated after it. Where several paths join and go on,
 % the disjunction becomes an atom of its own, named for what it means:

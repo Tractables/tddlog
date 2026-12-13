@@ -605,7 +605,7 @@ const STAGES = [
   ["read", "a ProbLog program or LPAD, a Dice program, a netlist or a network file, read as one program", ["src/input.rs"]],
   ["parse", "the program's clauses, queries and evidence", ["src/syntax"]],
   ["ground", "the rules without variables that the queries and evidence need, simplified", ["src/ground"]],
-  ["rewrite", "linear recursion written out, and copies of atoms where the layout reads them", ["src/ground/eliminate.rs", "src/indicators"]],
+  ["rewrite", "linear recursion written out, and copies of atoms where the layout reads them", ["src/ground/layout/eliminate.rs", "src/indicators"]],
   ["layout", "a vtree over the facts: auto tries a few layouts, and the first to finish answers", ["src/vtree", "src/auto"]],
   ["compile", "a TDD per derived atom, component by component", ["src/tp"]],
   ["evidence", "the evidence conjoined, and each query counted against it", ["src/query", "src/eval"]],

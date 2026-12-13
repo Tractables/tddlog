@@ -15,7 +15,7 @@ use tddlog::{Kind, Strategy};
 /// read none of them (`q`), one (`r`, `P = 0.3`) or all (`s`, `q` or `t`,
 /// `1 - 0.7 · 0.4 = 0.72`), and one of them (`a5`). `s` reading every
 /// observed fact keeps the evidence, which without it no query would
-/// depend on and the grounder would drop (src/ground/detach.rs); with no
+/// depend on and the grounder would drop (src/ground/finish/detach.rs); with no
 /// query it is dropped.
 fn independent(n: usize, queries: bool) -> String {
     let mut s: String = (0..n).map(|i| format!("0.5::a{i}.\n")).collect();
@@ -36,7 +36,7 @@ fn independent(n: usize, queries: bool) -> String {
 /// where `a0` is: the grounder leaves the evidence of a cyclic program,
 /// which is then counted alone for its mass, `2^-n`. `v` reads two atoms
 /// of the cycle, which keeps it from being written without recursion
-/// (src/ground/eliminate.rs).
+/// (src/ground/layout/eliminate.rs).
 fn cyclic_unqueried(n: usize) -> String {
     independent(n, false) + "w :- a0.\nw :- v.\nv :- w, u.\nu :- w, a1.\nevidence(w,true).\n"
 }
@@ -380,7 +380,7 @@ fn floats_count_unless_a_level_spans_more_than_a_float() {
     too_small += &(0..1100)
         .map(|i| format!("0.5::b{i}.\n"))
         .collect::<String>();
-    // big reads e, which keeps the evidence (src/ground/detach.rs).
+    // big reads e, which keeps the evidence (src/ground/finish/detach.rs).
     too_small += &format!(
         "big :- e, {}.\nquery(big).\n",
         (0..1100)

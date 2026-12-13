@@ -155,7 +155,7 @@ fn dynamic_is_the_one_trial_where_there_is_no_order_to_search() {
     // three people, merged with nothing to be merged with. Queried for
     // everyone, as the benchmark programs are; a query for one person is
     // grounded as the chains of influence from that person
-    // (`ground::linear`).
+    // (`ground::front::linear`).
     let gp = ground(
         "0.3::stress(X) :- person(X).
                      0.2::influences(X,Y) :- person(X), person(Y).
@@ -566,7 +566,7 @@ fn a_small_compile_cannot_win_before_its_evidence_fits() {
     const N: usize = 40;
     let mut source = String::new();
     // Each observed fact queried, so that the evidence is not dropped
-    // as detached (src/ground/detach.rs).
+    // as detached (src/ground/finish/detach.rs).
     for i in 0..N {
         source.push_str(&format!("0.5::f({i}).\nquery(f({i})).\n"));
         if i < N - 1 {

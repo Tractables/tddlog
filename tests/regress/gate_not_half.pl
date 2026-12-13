@@ -1,6 +1,6 @@
 % gate_or_unread.pl with g of probability 0.4: summing g out leaves 0.4 or
 % 0.6 by the value of x(1) or x(2), and the gate stays a fact with its
-% clauses (src/ground/condition.rs, gates). P(e) = 0.4 * P(x(1) or x(2) x(3))
+% clauses (src/ground/finish/condition.rs, gates). P(e) = 0.4 * P(x(1) or x(2) x(3))
 % + 0.6 * P(not x(1), not x(2), x(3)) = 0.4 * 0.344 + 0.6 * 0.096 = 0.1952;
 % P(g | e) = 0.1376 / 0.1952.
 0.2::x(1).

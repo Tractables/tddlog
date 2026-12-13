@@ -1,7 +1,7 @@
 //! Distinct lists numbered in the order they are first seen, their items
 //! end to end in one buffer, rather than a map keyed by the lists
 //! themselves, which costs an allocation per list and a second copy of
-//! each: the bodies of the exclusive sets ([`super::exclusive`]), and the
+//! each: the bodies of the exclusive sets ([`super::finish::exclusive`]), and the
 //! grounder's compound terms and placeholder tuples ([`super::engine`]),
 //! tens of millions of terms where a demand reaches every state of a
 //! grammar.

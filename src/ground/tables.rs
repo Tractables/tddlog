@@ -13,7 +13,7 @@ use crate::by_hash::ByHash;
 const MOST_COMPARED: usize = 64;
 
 /// The tables of a ground program, as the rewrites of their rows see them
-/// ([`super::rows`], [`super::cover`]). A table is one exclusive set,
+/// ([`super::finish::rows`], [`super::finish::cover`]). A table is one exclusive set,
 /// the values of a network variable, or one derived atom in no set. A fact
 /// is a table's own when no query or evidence names it and every rule that
 /// reads it defines an atom of the table: a switch of the table's rows.
@@ -169,8 +169,8 @@ impl Tables {
     /// `context(i)` the literals of the `i`-th: at once where, of the
     /// exclusive sets that every context reads one atom of positively, no
     /// two contexts read the same atoms, and two by two where they are
-    /// [`MOST_COMPARED`] at most. The rows of a table ([`super::rows`]) and
-    /// the readers of a choice ([`super::contexts`]) are tested so. A choice
+    /// [`MOST_COMPARED`] at most. The rows of a table ([`super::finish::rows`]) and
+    /// the readers of a choice ([`super::finish::contexts`]) are tested so. A choice
     /// may have tens of thousands of readers, each context the rest of a
     /// rule's body, so the contexts are walked in place, and the walk stops
     /// at the first two that read the same atoms of the sets kept so far:

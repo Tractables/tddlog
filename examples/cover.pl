@@ -1,5 +1,5 @@
 % A derived atom whose rule bodies together are valid is certain
-% (src/ground/cover.rs).
+% (src/ground/finish/cover.rs).
 %
 % u's rows all hold one distribution and cover every value of a and b:
 % its class atom is certain, u has no parents left and b is read by

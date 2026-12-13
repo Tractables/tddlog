@@ -2,9 +2,9 @@
 //! `--evidence-probability`), against ProbLog 2.3.0's: the program with its
 //! evidence written as one rule `e :- l1, ..., ln` and `e` queried without
 //! evidence, read from its Python API at 17 digits; or against P(e) by
-//! hand. Conditioning on the evidence (src/ground/condition.rs) fixes facts
+//! hand. Conditioning on the evidence (src/ground/finish/condition.rs) fixes facts
 //! and merges equal ones out of the program, and what it takes out must
-//! come back as `GroundProgram::weight`; detaching (src/ground/detach.rs)
+//! come back as `GroundProgram::weight`; detaching (src/ground/finish/detach.rs)
 //! drops observed parts no query reads, which `GroundOptions::detach` off
 //! keeps in the count. Every strategy, with and without indicators, must
 //! agree.
@@ -328,7 +328,7 @@ fn a_gate_takes_out_one_half() {
     // Facts of probability one half that the clauses define as an AND or
     // an OR of other facts' literals become derived atoms, and summing each
     // out leaves one half, which goes into `GroundProgram::weight`
-    // (src/ground/condition.rs, gates). ProbLog 2.3.0's P(e), as counted by
+    // (src/ground/finish/condition.rs, gates). ProbLog 2.3.0's P(e), as counted by
     // hand in the programs' comments: gate_not_half's fact is left alone,
     // and so are the gates something else reads (gate_and_read,
     // gate_nested, gate_cyclic, gate_read_by_clause).
@@ -608,7 +608,7 @@ fn defined_facts_take_out_one_half_each() {
 #[test]
 fn a_clause_the_others_imply_leaves_before_the_support() {
     // tests/regress/implied_clause.pl: k(1) and k(2) imply k(3), a clause
-    // of four literals, which leaves (src/ground/preprocess/implied.rs), and e and d
+    // of four literals, which leaves (src/ground/finish/sat/implied.rs), and e and d
     // with it where nothing else reads them; no fact is eliminated. P(e)
     // 0.42 by hand in its comment, and ProbLog 2.3.0's answers c
     // 0.85714286, d 0.8. P(e) and the answers are the same with the stage
@@ -750,7 +750,7 @@ fn weighted_cnfs_count_the_same_with_and_without_implied_clauses() {
     // half, clauses of four and five literals and planted ones that two
     // others imply (their resolvent widened to four literals or more),
     // which the stage of defined facts drops before the search for a
-    // support (src/ground/preprocess/implied.rs): P(e) by enumeration of
+    // support (src/ground/finish/sat/implied.rs): P(e) by enumeration of
     // the worlds, against every configuration with the stage on and off.
     let mut state = 0x6a09_e667_f3bc_c909u64;
     let mut next = move || {

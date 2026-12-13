@@ -10,14 +10,14 @@ fn a_chain_of_units_read_through_copies_keeps_its_conditional_probabilities() {
     // Forty units, each reading the one before through a copy of its own,
     // with an early one observed false. A predicate per link: a recursive
     // `a(I) :- a(I-1)` is ground from its bound ends, where each query is a
-    // flat disjunction of facts (`ground::linear`) with nothing to cut.
+    // flat disjunction of facts (`ground::front::linear`) with nothing to cut.
     let mut source = String::from("0.1::f0. a0 :- f0.\n");
     for i in 1..40 {
         source.push_str(&format!("0.1::f{i}. a{i} :- f{i}. a{i} :- a{}.\n", i - 1));
     }
     source.push_str("evidence(a1,false). query(a19). query(a39).\n");
     let all = common::ground(&source, Rows::Classes, true);
-    // The evidence fixes a0 and a1 (src/ground/condition.rs): 38 units are
+    // The evidence fixes a0 and a1 (src/ground/finish/condition.rs): 38 units are
     // left, a2 to a39.
     assert!(
         all.encoding.indicators.len() >= 37,
@@ -247,7 +247,7 @@ fn many_rules(values: usize, y_link: &str) {
     }
     source.push_str("0.2::w(t); 0.8::w(f) :- z(t).\n0.5::w(t); 0.5::w(f) :- z(f).\n");
     // Evidence on z would fix z, and w would read its value
-    // (src/ground/condition.rs).
+    // (src/ground/finish/condition.rs).
     source.push_str("evidence(w(t)). query(y(k0)). query(z(t)).\n");
     // Row classes would read y's seven distributions through a class atom.
     let clauses = common::ground(&source, Rows::Apart, true);

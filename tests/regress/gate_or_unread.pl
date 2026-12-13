@@ -1,6 +1,6 @@
 % Clauses observed true, as a weighted CNF's program has them. g, a fact of
 % probability one half, is the OR of x(1) and x(2): c(1) to c(3) say so
-% (src/ground/condition.rs, gates). Nothing else reads g, so the gate goes
+% (src/ground/finish/condition.rs, gates). Nothing else reads g, so the gate goes
 % with its definition and x(2) with it, and summing g out leaves one half.
 % c(4) wants x(1) or x(3). P(e) = 0.5 * (1 - 0.8 * 0.7) = 0.22; P(x(1), e)
 % = 0.5 * 0.2 = 0.1, P(x(1) | e) = 0.1 / 0.22.

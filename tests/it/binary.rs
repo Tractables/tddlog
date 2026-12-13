@@ -317,11 +317,11 @@ fn evidence_on_a_variable_read_in_binary() {
     let x = net.add(&mut draw, "x", 36, &[], |_| 1.0);
     let f = net.add(&mut draw, "f", 35, &[], |_| 1.0);
     let y = net.add(&mut draw, "y", 3, &[f, x], |_| 1.0);
-    // Observed true, f is fixed (src/ground/condition.rs), and nothing
+    // Observed true, f is fixed (src/ground/finish/condition.rs), and nothing
     // reads it.
     assert_eq!(net.check("observed true", &[(f, 7, true)], &[x, y]), 0);
     // Observed false at two values, f's row is renormalized over the 33
-    // left (src/ground/condition.rs), still read in binary.
+    // left (src/ground/finish/condition.rs), still read in binary.
     assert_eq!(
         net.check(
             "observed false",
@@ -367,7 +367,7 @@ fn several_readers_of_one_variable() {
     let a = net.add(&mut draw, "a", 2, &[f, x], |_| 1.0);
     let b = net.add(&mut draw, "b", 3, &[f, x], |_| 1.0);
     let c = net.add(&mut draw, "c", 2, &[a, b, f], |_| 1.0);
-    // Evidence on a would fix it (src/ground/condition.rs), and c would
+    // Evidence on a would fix it (src/ground/finish/condition.rs), and c would
     // read its value.
     assert_eq!(
         net.check("readers", &[(c, 0, true)], &[f, b]),

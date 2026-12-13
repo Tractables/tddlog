@@ -269,7 +269,7 @@ pub(crate) fn takes_conditioned(made: usize, ground: &GroundProgram) -> bool {
 /// out counted (`GroundStats::reduced`): the conditioning counts what it
 /// makes on the program before any merge (`ground::guarded`), and a merge
 /// that leaves fewer atoms does not make the program a different shape.
-/// Counted after the merge, the and-inverter graph's (`ground::aig`) made
+/// Counted after the merge, the and-inverter graph's (`ground::finish::aig`) made
 /// `decision` a trial on bb_normal_mixture_theta_w9 (36 522 derived for
 /// 37 186 conditioned) and bb_normal_mixture_mu2_w7, where it took 45 s
 /// and 39 s of runs that `closed` and `families:0` win.

@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::terms::{Num, Val};
 use super::{GroundError, Grounder};
-use crate::ground::normalize::{NormProgram, Weights, switch_weights};
+use crate::ground::front::normalize::{NormProgram, Weights, switch_weights};
 use crate::ground::{AtomId, AtomKind, GLit, GroundProgram, Prob};
 use crate::syntax::{Args, Atom, Term};
 
@@ -105,7 +105,7 @@ pub(super) fn assemble_program(
     evidence: Vec<GroundAtomEntry>,
     keys: usize,
     constants: usize,
-    swept: super::super::aig::SweepStats,
+    swept: super::super::finish::aig::SweepStats,
 ) -> Result<GroundProgram, GroundError> {
     // Assemble the output: the atoms in the order made, those of facts
     // under a demand as it read them ([`facts_as_read`]). Of a fact's
@@ -197,8 +197,8 @@ pub(super) fn assemble_program(
     Ok(gp)
 }
 
-/// The atoms of a program under a demand ([`super::super::magic`]) in the order
-/// of the ground program: in the order made, but those of [`Facts`](crate::ground::normalize::Facts) as the
+/// The atoms of a program under a demand ([`super::super::front::magic`]) in the order
+/// of the ground program: in the order made, but those of [`Facts`](crate::ground::front::normalize::Facts) as the
 /// demand reaches them, by the round of evaluation that first read them
 /// ([`ground_body`](super::walk::ground_body)), those one round reads in the order of their facts,
 /// in the places their loading took, and those no rule reads after. A

@@ -3,7 +3,7 @@
 % d = c and f, k(8) g or not d, and k(9) f implies a or b. g is not a
 % function of the others: where d is false it is free. An independent
 % support is {a, b, f, g}. d is eliminated by resolution
-% (src/ground/preprocess/defined.rs), its one resolvent, with k(8), contracting d
+% (src/ground/finish/sat/defined.rs), its one resolvent, with k(8), contracting d
 % into g; then c, whose resolvents join a and b to g alone (k(9) joins
 % them to f), contracting c into g. Each takes a half.
 % P(e) = 1/4 * (0.18 + 0.12 * 0.6 + 0.42 * 0.6 + 0.28 * 0.2) = 0.14, where

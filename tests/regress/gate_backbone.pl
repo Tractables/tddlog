@@ -4,7 +4,7 @@
 % y, which imply x(1) or x(2), so g holds in every world the evidence
 % allows: a backbone that unit propagation does not find. The SAT search
 % leaves g alone, and the gate goes with its definition, as it does
-% without the search (src/ground/condition.rs, on_evidence).
+% without the search (src/ground/finish/condition.rs, on_evidence).
 % P(e) = 0.5 * (0.6 * 0.4 + 0.4 * 0.3) = 0.18; P(x(1), e) = 0.5 * 0.3 *
 % (0.6 * 0.4 + 0.4) = 0.096, P(y, e) = 0.5 * 0.6 * 0.4 = 0.12;
 % P(x(1) | e) = 0.096 / 0.18, P(y | e) = 0.12 / 0.18.

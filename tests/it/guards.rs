@@ -1,10 +1,10 @@
 //! Derived atoms conditioned on the fact literals that guard their reads
-//! (src/ground/guards.rs): circuits of if-then-elses, guarded products and
+//! (src/ground/layout/guards.rs): circuits of if-then-elses, guarded products and
 //! sums whose branches read their selectors again, as a bit-blasting front
 //! end builds them, against their answers by enumeration of the worlds of
 //! their facts, with the conditioning on and off and under the `decision`
 //! vtree it records; and decision lists, whose chains of steps the
-//! rewrite composes in balanced trees (src/ground/steps.rs).
+//! rewrite composes in balanced trees (src/ground/layout/steps.rs).
 
 use crate::common;
 
@@ -1018,7 +1018,7 @@ fn observations_of_several_draws_keep_their_answers_grouped_by_draw() {
 
 /// A number chosen by an else-chain whose last branch most reads are
 /// under, as genes_t's selector trees: under `decision` each selector
-/// after the first decides below those before it (src/ground/guards.rs),
+/// after the first decides below those before it (src/ground/layout/guards.rs),
 /// and the answers are the enumeration's under it and the others.
 #[test]
 fn an_else_chain_keeps_its_answers() {

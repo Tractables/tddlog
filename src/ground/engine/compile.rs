@@ -6,7 +6,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::terms::{ArithFn, NoValue, Num, Terms, Val};
 use super::{GroundError, Grounder, PredId};
-use crate::ground::schedule::{Order, schedule_keyed};
+use crate::ground::front::schedule::{Order, schedule_keyed};
 use crate::syntax::{Builtin, Clause, CmpOp, Gather, Literal, Term};
 
 /// A body literal in internal form. Variables are indices into the rule's
@@ -231,7 +231,7 @@ pub(super) fn compile_rule<'a>(
                     (false, false) => ILit::Neg(p, args),
                 });
             }
-            // `V = f(A..)`, its arguments flat ([`super::super::terms`]).
+            // `V = f(A..)`, its arguments flat ([`super::super::front::terms`]).
             Literal::Cmp(CmpOp::Eq, x, y)
                 if x.is_var() && !y.is_ground() && y.as_compound().is_some()
                     || y.is_var() && !x.is_ground() && x.as_compound().is_some() =>

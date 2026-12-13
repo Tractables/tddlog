@@ -13,8 +13,8 @@ use super::compile::{
 use super::relation::keyed;
 use super::terms::{NoValue, Val, compare};
 use super::{Derivation, GroundError, Grounder, Part, PredId, lists};
-use crate::ground::normalize::Weights;
-use crate::ground::schedule::{Order, literal_vars, schedule_keyed};
+use crate::ground::front::normalize::Weights;
+use crate::ground::front::schedule::{Order, literal_vars, schedule_keyed};
 use crate::ground::{AtomId, GLit, GroundRule, Prob};
 use crate::syntax::{Builtin, CmpOp, Literal, Name, Term};
 

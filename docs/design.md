@@ -91,7 +91,7 @@ library caller alike.
    of the few atoms that cross the cut before it as its input
    ([Windows](#windows-srcsolvewindowsrs)).
 3. **Rewrite.** Linear recursion is written without recursion
-   (`src/ground/eliminate.rs`, `ground::without_linear_recursion`) and the
+   (`src/ground/layout/eliminate.rs`, `ground::without_linear_recursion`) and the
    acyclic result finished again: the recursive atoms are eliminated one
    at a time, as in Floyd and Warshall's algorithm, each defined from the
    atoms eliminated after it, and an atom `'$via'(I, J, K)` says that `J`
@@ -1357,7 +1357,7 @@ are skipped. Several steps have a program in `examples/` that shows them.
    is not `g1 ⇔ g2`), and only gates that nothing reads but other gates
    taken are taken: a gate read elsewhere would make a weighted CNF a
    program that reads a derived atom, which `td` lays out right-linear
-   instead of folded (`ground::shape::reads_facts_alone`).
+   instead of folded (`ground::layout::shape::reads_facts_alone`).
 
    Last, the **renormalization** (`renormalize.rs`). A row of a table, an
    annotated disjunction's chain of switches under one context (one
@@ -1404,7 +1404,7 @@ are skipped. Several steps have a program in `examples/` that shows them.
     within `VISITS_PER_LITERAL` keeps them. A cyclic program is left alone.
 11. **Defined facts** (`defined.rs`, `implied.rs`, `support.rs`), where
     the program is then a CNF over its facts
-    (`ground::shape::clauses_over_facts`: every derived atom a copy of a
+    (`ground::layout::shape::clauses_over_facts`: every derived atom a copy of a
     fact or an atom observed false that nothing reads).
 
     First the clauses of four literals or more that the others imply
@@ -2090,7 +2090,7 @@ The layouts (`Kind`, `build`), each a trial of `auto`:
   links. Alea.jl's caesar is such a program, its key and letters trees of
   decisions that only their sums read.
 
-`ground::shape::nothing_to_order` holds where the derived atoms are one
+`ground::layout::shape::nothing_to_order` holds where the derived atoms are one
 merged component, or one recursive component reads at least half the
 facts (a reachability relation grounded from its source). There no
 indicator cuts anything the component's diagram does not hold, and no
@@ -2220,7 +2220,7 @@ which takes the memory `decision`'s query phase needs. Otherwise
 `program` compiles the program with its views in place and the others
 the program as ground, as each layout does alone.
 
-The conditioning on guards (`src/ground/guards.rs`, `ground::guarded`):
+The conditioning on guards (`src/ground/layout/guards.rs`, `ground::guarded`):
 a rule `h :- f, x` reads `x` only where the fact `f` holds, so it may read
 `x` conditioned on `f` in its place. A bit-blasted circuit reads its
 selector flips in nested if-then-elses whose branches read the same flips
@@ -2238,7 +2238,7 @@ leaves the program
 as it was past `GROWTH` times its size, `SPEND` literal visits per
 literal, or `IDLE` visits per literal without a definition made. Chains of steps, a decision list folding a sequence of tests
 into one value, are then written as balanced trees of their compositions
-(`src/ground/steps.rs`), so that a chain costs its length times the
+(`src/ground/layout/steps.rs`), so that a chain costs its length times the
 tree's depth rather than its square. What the conditioning read as
 guards gives the `decision` layout (`ground::Decisions`).
 

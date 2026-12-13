@@ -91,7 +91,7 @@ impl GroundRule {
     }
 
     /// Head `head` of a chain of switches, an annotated disjunction lowered
-    /// ([`super::normalize::chain_weights`]): true where `chain` holds, its
+    /// ([`super::front::normalize::chain_weights`]): true where `chain` holds, its
     /// context and the switches before false, and its own `switch` true,
     /// which joins the chain false. The last head of a chain of no mass of
     /// no head has none.
@@ -147,7 +147,7 @@ impl std::ops::Deref for RuleBody<'_> {
 /// The ground rules kept so far, each once, by hash, each by its index in
 /// the rules. A rule is kept without a second copy of it: a set of the
 /// rules themselves cost a copy of each, ace_blockmap_22_03's 182 k
-/// deterministic rows among them ([`super::table`]).
+/// deterministic rows among them ([`super::front::table`]).
 #[derive(Default)]
 pub(super) struct KeptRules {
     by_hash: ByHash,
@@ -182,7 +182,7 @@ impl KeptRules {
 /// A fact's weights, true and false. They sum to one, and each is a number
 /// of its own: the weight false is not taken as `1 - p` from the weight
 /// true. A switch of an annotated disjunction is true with `p_i / S_i` and
-/// false with `S_{i+1} / S_i` ([`super::normalize::chain_weights`]), and where the heads after
+/// false with `S_{i+1} / S_i` ([`super::front::normalize::chain_weights`]), and where the heads after
 /// head `i` hold under the rounding of `p_i / S_i` against one, `1 - p_i /
 /// S_i` is zero and their mass is lost.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -284,7 +284,7 @@ pub struct GroundProgram {
     /// asked one query and observed nothing, and observing it fixes or
     /// merges a fact, the grounder observes the query instead, and the
     /// probability of the evidence answers it
-    /// (`super::condition::observe_lone_query`).
+    /// (`super::finish::condition::observe_lone_query`).
     pub(crate) observed_query: Option<(Atom, bool)>,
     /// How the program reads derived atoms through variables of their own
     /// ([`crate::indicators`]); empty for a program as grounded.
@@ -307,7 +307,7 @@ pub struct GroundProgram {
     /// The names starting with `$`, as the grounder names its own atoms,
     /// that the source program defines itself, as a program the grounder
     /// printed does (`--ground`): the program's atoms, which
-    /// [`super::simplify::merge_equal_atoms`] leaves to the merge that
+    /// [`super::finish::simplify::merge_equal_atoms`] leaves to the merge that
     /// knows the exclusive sets. Empty for nearly every program.
     pub(crate) written: Arc<FxHashSet<Name>>,
     /// The program's structure where it was computed or kept since the
@@ -847,7 +847,7 @@ impl fmt::Display for GroundProgram {
             writeln!(f, "evidence({a},{v}).")?;
         }
         // A query whose fact another atom took the place of
-        // ([`super::simplify::alias_fact_atoms`]) asks that atom, under its
+        // ([`super::finish::simplify::alias_fact_atoms`]) asks that atom, under its
         // own name.
         let mut asked = rustc_hash::FxHashSet::default();
         for (a, id, _) in &self.queries {

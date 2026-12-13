@@ -1,8 +1,12 @@
 //! Grounding: from a [`Program`] to a propositional [`GroundProgram`]
 //! ([`ground`]). This module is the pipeline; the ground program and its
 //! indexes are in `program`, and docs/design.md, "Grounding", gives each
-//! pass's reasons. The passes in the order they run, each with what it
-//! leaves for those after it:
+//! pass's reasons. A pass's file is in its stage's directory: `front/`,
+//! `finish/` (with the SAT preprocessing in `finish/sat/`) and `layout/`;
+//! the grounders the front end calls are in `engine/`, and what the stages
+//! share (`program`, `structure`, `tables`, `deps`, `encoding`,
+//! `interned`) is at the top. The passes in the order they run, each with
+//! what it leaves for those after it:
 //!
 //! 1. The front end, from the program to a ground program:
 //!    - `terms` (with `library`): compound terms, lists, findalls and the
@@ -54,7 +58,7 @@
 //!      `contexts` (choices read through a fact per context),
 //!      `rows` (the parameters a table's rows share), `cover` (atoms
 //!      certain by cover) and `condition` (what the evidence implies, with
-//!      `preprocess`'s backbones, in an acyclic program). The program
+//!      `sat`'s backbones, in an acyclic program). The program
 //!      keeps the structure the last one leaves.
 //!    - `detach`: evidence that no query shares a fact with, dropped where
 //!      a world satisfies it, in an acyclic program.
@@ -70,44 +74,23 @@
 //!    (`add_fact_copies`), and `restricted` keeps some of the queries for
 //!    the query split.
 
-mod aig;
-mod chain;
-mod condition;
-mod contexts;
-pub(crate) mod cover;
 pub(crate) mod deps;
-mod detach;
-pub(crate) mod eliminate;
 mod encoding;
 mod engine;
-pub(crate) mod exclusive;
-mod fact_copies;
-pub(crate) mod guards;
-mod inline;
+mod finish;
+mod front;
 mod interned;
-mod library;
-mod linear;
-mod magic;
-mod modes;
-mod negation;
-mod noisy_or;
-mod normalize;
-mod preprocess;
+mod layout;
 mod program;
-mod propagation;
-mod relevant;
-mod renormalize;
-pub(crate) mod rows;
-mod schedule;
-pub(crate) mod shape;
-mod simplify;
-mod steps;
 pub(crate) mod structure;
-mod table;
 pub(crate) mod tables;
-pub(crate) mod terms;
-mod unread;
-mod values;
+
+use finish::{aig, condition, contexts, detach, inline, negation, noisy_or, sat, simplify, values};
+pub(crate) use finish::{cover, rows};
+pub(crate) use front::terms;
+use front::{chain, linear, magic, modes, normalize, relevant, table, unread};
+use layout::{eliminate, fact_copies, steps};
+pub(crate) use layout::{guards, shape};
 
 pub use aig::SweepStats;
 pub use condition::{Backbones, Conditioned};
@@ -117,19 +100,19 @@ pub use engine::GroundError;
 pub(crate) use fact_copies::{FactCopy, add_fact_copies};
 pub use guards::Decisions;
 pub(crate) use guards::applies as guards_apply;
-pub use preprocess::backbone::Search as BackboneSearch;
-pub use preprocess::defined::Defined;
-pub use preprocess::implied::ImpliedStats;
-pub use preprocess::support::SupportStats;
 pub(crate) use program::{AtomId, AtomKind, Prob, RulesByHead};
 pub use program::{GLit, GroundProgram, GroundRule, GroundStats};
+pub use sat::backbone::Search as BackboneSearch;
+pub use sat::defined::Defined;
+pub use sat::implied::ImpliedStats;
+pub use sat::support::SupportStats;
 
 use std::sync::Arc;
 
 use crate::eval::Count;
 use crate::syntax::{Name, Program};
-use preprocess::defined;
 use rustc_hash::FxHashSet;
+use sat::defined;
 use structure::Structure;
 use tables::Tables;
 

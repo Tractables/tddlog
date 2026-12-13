@@ -1,7 +1,7 @@
 //! Top-down grounding: a program whose demand is not Datalog, resolved
 //! from its queries as ProbLog resolves it.
 //!
-//! The magic rewrite ([`super::super::magic`]) demands each argument of a
+//! The magic rewrite ([`super::super::front::magic`]) demands each argument of a
 //! call bound or free. A call whose argument holds variables inside a
 //! term (`word([_, _])`, a list whose length a query fixes and whose
 //! items the grammar binds), or an answer that leaves a variable unbound
@@ -9,7 +9,7 @@
 //! caller binds later), is neither: no demand makes such a rule safe, in
 //! the rewritten program or in the plain one. Such a program is resolved
 //! here, as is one whose demand a negation bounds that the rewrite cannot
-//! read ([`Rewritten::top_down`](super::super::magic::Rewritten::top_down)). SLD resolution runs in the order of the source, every call is
+//! read ([`Rewritten::top_down`](super::super::front::magic::Rewritten::top_down)). SLD resolution runs in the order of the source, every call is
 //! tabled by its variant, and every probabilistic choice is taken as
 //! possible. Each clause instance proved under ground answers is a ground
 //! rule, and the engine grounds those rules as it grounds any program
@@ -79,7 +79,7 @@ use super::lists::{self, Step};
 use super::terms::{Terms, Val, compare};
 use super::{GroundError, Prob, Weights, ground_normalized};
 use crate::ground::GroundProgram;
-use crate::ground::normalize::{Driver, NormProgram};
+use crate::ground::front::normalize::{Driver, NormProgram};
 use crate::syntax::{Args, Atom, Builtin, Clause, CmpOp, Compound, Gather, Literal, Name, Term};
 
 /// The deepest nesting of a term with variables, which the functions that

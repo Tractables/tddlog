@@ -346,7 +346,7 @@ pub(super) fn weight(t: &Trial) -> u64 {
 /// before another trial finishes (on weighted CNFs). `closed` lays each
 /// copied fact out in a block below the clauses, away from where they read
 /// it, and the conditioning's search for backbones and equal facts
-/// (`src/ground/preprocess/backbone.rs`) makes more copies, so `td` comes
+/// (`src/ground/finish/sat/backbone.rs`) makes more copies, so `td` comes
 /// before it. A Markov network's factors, observed true, read their
 /// variables' values as copies of facts too, and keep the families trials,
 /// which they win.
@@ -425,7 +425,7 @@ pub(super) const DERIVED_PER_FACT: usize = 8;
 /// graph's rules each read a fact of their own (an entry of a table, an
 /// edge) and its atoms are read by many rules. The atoms read once are
 /// counted whatever their rules: those of one rule are views, which the
-/// grounder inlines where it can (`src/ground/inline.rs`), and those it
+/// grounder inlines where it can (`src/ground/finish/inline.rs`), and those it
 /// leaves are members of exclusive sets and views whose inlining would
 /// grow the program, such as dnahmm's hidden states, 92% of its derived
 /// atoms at 16 steps, where its rules over derived atoms alone fall from

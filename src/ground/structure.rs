@@ -1,10 +1,10 @@
 //! The structure of a ground program that the rewrites read
 //! ([`Structure`]): its rules by head, its derived atoms' components in
 //! dependency order, their units, and the exclusive sets
-//! ([`super::exclusive`]), kept with the program it is of
+//! ([`super::finish::exclusive`]), kept with the program it is of
 //! ([`super::GroundProgram::structure`]).
 
-use super::exclusive::{Found, exclusive_sets};
+use super::finish::exclusive::{Found, exclusive_sets};
 use super::{AtomId, GroundProgram, RulesByHead};
 
 /// What the rewrites read of a ground program's structure: its rules by
@@ -57,7 +57,7 @@ impl Structure {
         }
     }
 
-    /// The structure of `gp`, which switch sharing ([`super::rows`]) made
+    /// The structure of `gp`, which switch sharing ([`super::finish::rows`]) made
     /// of the program this is the structure of, `map` the new number of
     /// each atom ([`super::GroundProgram::compact`]). The sharing renames facts,
     /// each a table's own and read in rows that exclude each other, and

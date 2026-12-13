@@ -1,4 +1,4 @@
-% Views over a tuple-independent database (src/ground/inline.rs): orders
+% Views over a tuple-independent database (src/ground/finish/inline.rs): orders
 % with line items, customers who placed one, suppliers of the home nation.
 % `ordered`, `local_order` and `shipped` are read once and `home_supplier`
 % has one rule over facts, read twice: all are replaced by their bodies,

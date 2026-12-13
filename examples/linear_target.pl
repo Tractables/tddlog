@@ -1,5 +1,5 @@
 % A closure written left-recursively and queried towards a bound target:
-% grounded from the target (src/ground/linear.rs), it walks the edges
+% grounded from the target (src/ground/front/linear.rs), it walks the edges
 % backwards from 6 rather than grounding p(X,Z) for every Z.
 % Run with `tddlog examples/linear_target.pl`; `tddlog --ground examples/linear_target.pl`
 % prints the program the grounder writes.

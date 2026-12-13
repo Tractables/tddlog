@@ -291,7 +291,7 @@ fn a_part_without_a_families_layout_does_not_refuse_the_split() {
     // together; z reads one fact, its part has no indicators and no
     // `families` layout, and the split goes ahead all the same. The values
     // are of one predicate: those of several, each read once, would be
-    // inlined (src/ground/inline.rs).
+    // inlined (src/ground/finish/inline.rs).
     let source = "0.2::v(a); 0.3::v(b); 0.5::v(c).\n0.4::z.\nx :- v(a).\ny :- v(b).\nquery(x).\nquery(y).\nquery(z).\n";
     let bounds = SplitBounds {
         layout_gain: 1e-300,

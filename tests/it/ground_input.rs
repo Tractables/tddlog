@@ -1,7 +1,7 @@
 //! A program that is already ground, as an outside grounder writes one:
 //! facts, an annotated disjunction, negation and a cycle, every rule
 //! without variables. The grounder takes each rule's atoms as lookups
-//! (`src/ground/engine.rs`, `src/ground/schedule.rs`); the answers are
+//! (`src/ground/engine.rs`, `src/ground/front/schedule.rs`); the answers are
 //! worked out by hand, and the same program written with variables gives
 //! them too.
 use crate::common;

@@ -24,7 +24,7 @@
 //!
 //! - The atoms of an exclusive set that is exhaustive, in every world one
 //!   of them true (the values of a network's variable; the cover finds
-//!   them, `ground::cover`), where none of them reads one of the set:
+//!   them, `ground::finish::cover`), where none of them reads one of the set:
 //!   each is a variable with a clause `¬body ∨ v` per rule, and no two of
 //!   them are true. In each world the one body that holds sets its atom's
 //!   variable and the others are false, as the indicators' clause tables

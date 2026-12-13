@@ -430,7 +430,7 @@ pub(super) fn callable(
     // ProbLog's call/N finds no clauses for a conjunction or a
     // disjunction.
     let builtin =
-        super::super::terms::problog_builtin(&pred, arity) && !matches!(&*pred, "," | ";");
+        super::super::front::terms::problog_builtin(&pred, arity) && !matches!(&*pred, "," | ";");
     if !builtin && &*terms.syms.names[unknown as usize] == "fail" {
         return Ok(false);
     }

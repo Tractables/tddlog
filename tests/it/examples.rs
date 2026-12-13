@@ -64,7 +64,7 @@ fn check_text(file: &str, source: &str, expected: &[(&str, f64)]) {
         indicated(file, source, expected, true, strategy, Rows::Apart);
     }
     // Nor may row classes (the default): in each world at most one of the
-    // rows that read a class holds (src/ground/rows.rs).
+    // rows that read a class holds (src/ground/finish/rows.rs).
     for (indicators, strategy) in [
         (false, Strategy::Trial(Kind::Closed)),
         (false, Strategy::Auto),
@@ -354,7 +354,7 @@ mod regress {
         check("../tests/regress/growing_negation.pl", &[("a0", 0.25)]);
     }
 
-    /// Conditioning on what the evidence implies (src/ground/condition.rs):
+    /// Conditioning on what the evidence implies (src/ground/finish/condition.rs):
     /// ProbLog 2.3.0's answers, hand-computed in the programs' comments. A
     /// cyclic program is left as it is, and evidence that propagation finds
     /// inconsistent stays detectable.
@@ -402,7 +402,7 @@ mod regress {
             ],
         );
         // A backbone that the SAT search fixes and propagation does not
-        // (src/ground/preprocess/backbone.rs), and the equality it leaves.
+        // (src/ground/finish/sat/backbone.rs), and the equality it leaves.
         check(
             "../tests/regress/backbone_clauses.pl",
             &[("a", 0.2 / 0.68), ("c", 1.0), ("d", 0.28 / 0.46)],
@@ -421,7 +421,7 @@ mod regress {
 
     /// Facts of probability one half that the clauses define as an AND or
     /// an OR of other facts' literals become derived atoms with the gate's
-    /// rules (src/ground/condition.rs, gates): ProbLog 2.3.0's answers, one
+    /// rules (src/ground/finish/condition.rs, gates): ProbLog 2.3.0's answers, one
     /// query at a time, as counted by hand in the programs' comments. A
     /// gate nothing else reads goes, and the gates and facts only it read
     /// with it; a fact of another probability is left alone, and of two
@@ -464,7 +464,7 @@ mod regress {
         // other gates taken; one that a query, a rule or another clause
         // reads stays a fact with its clauses. In a CNF over its facts, one
         // that no query reads is then eliminated with the facts defined
-        // otherwise (src/ground/preprocess/defined.rs): gate_read_by_clause's g.
+        // otherwise (src/ground/finish/sat/defined.rs): gate_read_by_clause's g.
         for (file, gates, facts) in [
             ("gate_or_unread.pl", 1, 2),
             ("gate_and_read.pl", 0, 4),
@@ -523,7 +523,7 @@ mod regress {
         );
     }
 
-    /// Evidence no query shares a fact with (src/ground/detach.rs):
+    /// Evidence no query shares a fact with (src/ground/finish/detach.rs):
     /// ProbLog 2.3.0's answers. A part the search finds a world for is
     /// dropped, one it finds none for stays and the compile reports it
     /// inconsistent, and a program with no query answers nothing.
@@ -604,7 +604,7 @@ fn grounded_from_bound_end(file: &str) -> bool {
 #[test]
 fn equal_atoms() {
     // Without the evidence, which fixes the chain atom of path(1,2)
-    // (src/ground/condition.rs).
+    // (src/ground/finish/condition.rs).
     let source = std::fs::read_to_string("examples/equal_atoms.pl")
         .unwrap()
         .replace("evidence(path(1,3), true).", "");
@@ -642,7 +642,7 @@ fn equal_atoms() {
 
 /// A circuit's gates written twice are compiled once: each gate with an
 /// earlier gate's rules, over the gates merged before it, is merged into
-/// it (src/ground/aig.rs, `reduce`); a queried gate stays,
+/// it (src/ground/finish/aig.rs, `reduce`); a queried gate stays,
 /// and a rule that the merge makes read a gate both ways is dropped.
 /// ProbLog's answers (ProbLog 2.3.0, one query at a time).
 #[test]
@@ -681,7 +681,7 @@ fn equal_gates() {
 /// Gates equal in function but not in their rules are compiled once: the
 /// sweep proposes them by simulation and proves them with the SAT solver,
 /// and each is merged into the earlier gate, a complement through a
-/// negated literal, a constant into its value (src/ground/aig.rs,
+/// negated literal, a constant into its value (src/ground/finish/aig.rs,
 /// `reduce`). ProbLog's answers (ProbLog 2.3.0, one query at a time).
 #[test]
 fn equal_functions() {
@@ -2223,7 +2223,7 @@ mod lit {
     /// The same queries written through views ([`gen_tpch.py --views`](https://github.com/Tractables/tddlog/blob/baselines/scripts/gen_tpch.py)): a
     /// selection, a join or a subquery as an intermediate predicate. The
     /// answers are the flat program's, and the grounder inlines the views
-    /// (src/ground/inline.rs).
+    /// (src/ground/finish/inline.rs).
     #[test]
     fn tpch_views() {
         check(
@@ -2346,7 +2346,7 @@ fn row_classes() {
 }
 
 /// Views over facts alone, read once or of one rule, are replaced by their
-/// bodies in their readers (src/ground/inline.rs), and so is an atom of one
+/// bodies in their readers (src/ground/finish/inline.rs), and so is an atom of one
 /// rule read once whatever it reads; queried atoms, atoms read negatively,
 /// values of an annotated disjunction, recursive atoms and a view whose
 /// bodies would take too many copies stay. ProbLog's answers (ProbLog
@@ -2396,7 +2396,7 @@ fn views() {
         assert!(names.iter().any(|a| a == kept), "{kept} stays: {names:?}");
     }
     // `looped`'s demand grounds `reach` from its bound end
-    // (src/ground/linear.rs), the smaller grounding since the chain's base
+    // (src/ground/front/linear.rs), the smaller grounding since the chain's base
     // case, true in every world, keeps one rule. One atom of the chain
     // stays, and the views inlined are 14.
     assert!(
@@ -2412,7 +2412,7 @@ fn views() {
 }
 
 /// A derived atom whose rule bodies together are valid is certain
-/// (src/ground/cover.rs). The answers are ProbLog's.
+/// (src/ground/finish/cover.rs). The answers are ProbLog's.
 #[test]
 fn cover() {
     check(

@@ -37,7 +37,7 @@ fn negations_are_counted_by_what_they_were_for() {
     // and negatively once, as its μ_p; q, s and r are conjunctions, and q
     // observed false is its λ_q negated. The primal negates p's
     // ⋀_r ¬body_r and \+p, and q observed false is its formula negated.
-    // Observed true, q would fix p and c (src/ground/condition.rs).
+    // Observed true, q would fix p and c (src/ground/finish/condition.rs).
     let source = "0.3::a. 0.4::b. 0.5::c.
         p :- a.
         p :- b.
@@ -98,7 +98,7 @@ fn the_well_founded_fixpoint_and_the_links_count_as_their_own() {
         // observed true: under the dual, its μ negated in the query phase.
         // A table's clauses negate nothing, and a network's atoms are all
         // tables; dice_murder reads atoms that are not. Its evidence on
-        // obs_1 would fix obs and withgun (src/ground/condition.rs), so
+        // obs_1 would fix obs and withgun (src/ground/finish/condition.rs), so
         // obs_1 has a second rule here.
         let dice_murder = "0.3::alicedunnit. 0.03::withgun_then. 0.8::withgun_else. 0.1::noise.
             withgun :- alicedunnit, withgun_then.
@@ -204,7 +204,7 @@ fn gates_of_one_rule_are_stored_as_their_conjunctions() {
     // compile drops their formulas, x, y and z positive and w negative
     // under the dual. y reads a, which x implies, so that z reads x and
     // not a alone: unfolded under b, \+x would be \+a
-    // (src/ground/negation.rs).
+    // (src/ground/finish/negation.rs).
     let source = "0.3::a. 0.6::b. 0.2::c.
         x :- a, b.
         y :- a, x, \\+c.

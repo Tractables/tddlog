@@ -30,7 +30,7 @@
 //! reader, and the link between the copy and the atom's own family.
 //!
 //! Where the atom read is one of a set of which at most one is true in any
-//! world (the exclusive sets of `ground::exclusive`, the values of a
+//! world (the exclusive sets of `ground::finish::exclusive`, the values of a
 //! Bayesian network variable), a
 //! rule reading it positively also reads the other members' copies
 //! negatively, which the links make redundant and which keeps the formula

@@ -385,7 +385,7 @@ fn a_networks_cnf_shares_its_equal_entries_and_writes_its_zeros_as_clauses() {
 }
 
 /// A table of two parents shares its switches in the CNF, where the
-/// compile keeps them apart (src/ground/rows.rs): every two of its rows
+/// compile keeps them apart (src/ground/finish/rows.rs): every two of its rows
 /// read different values of `a` or `b`.
 #[test]
 fn a_table_of_two_parents_shares_its_switches_in_the_cnf() {

@@ -945,7 +945,7 @@ impl Factoring<'_> {
             // tree (`push_product`). Folded from the left, a body of k
             // literals multiplies a product of up to k - 1 of them k times:
             // a chain of conjunctions inlined into one body
-            // (`ground::steps`) reached 4 095 literals on a bit-blasted
+            // (`ground::layout::steps`) reached 4 095 literals on a bit-blasted
             // circuit, and its fold 575 M work units of its program's
             // 2.53 G.
             let mut pending: Vec<(Part, u32)> = Vec::new();

@@ -6,7 +6,7 @@
 % b)). No two of t's gates have the rules of one of s's, so structural
 % hashing merges none of them; random simulation proposes each pair and
 % the SAT solver proves it, and the grounder merges each of t's gates into
-% s's (src/ground/aig.rs, `reduce`).
+% s's (src/ground/finish/aig.rs, `reduce`).
 % n0 is the complement of s0 and is read as its negation, and k and
 % differ are false only in function. A queried or observed gate stays.
 % Run with `tddlog examples/equal_functions.pl`; `tddlog --ground examples/equal_functions.pl`

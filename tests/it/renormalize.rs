@@ -1,6 +1,6 @@
 //! The rows that the conditioning leaves fewer heads, renormalized over
 //! the heads they keep, their mass on a fact their context requires
-//! (src/ground/renormalize.rs). The answers and P(e) against
+//! (src/ground/finish/renormalize.rs). The answers and P(e) against
 //! an enumeration of the worlds, under the strategies and groundings, with
 //! the renormalization on (the default) and off, and what the rewrite
 //! leaves.

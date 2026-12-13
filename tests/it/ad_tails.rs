@@ -1,6 +1,6 @@
 //! Annotated disjunctions whose heads hold masses under the rounding of
-//! the heads before them (src/ground/normalize.rs, `switch_probabilities`;
-//! src/ground/normalize.rs, `chain_weights`). A head's switch is true with
+//! the heads before them (src/ground/front/normalize.rs, `switch_probabilities`;
+//! src/ground/front/normalize.rs, `chain_weights`). A head's switch is true with
 //! `p_i / S_i` and false with `S_{i+1} / S_i`, `S_i` the mass of heads `i`
 //! on, each weight its own number, so that no head's mass is lost in any
 //! order of the heads. Taken as `1 - p_i / S_i`, the weight false of the
@@ -119,7 +119,7 @@ fn a_tail_that_a_factor_outweighs() {
 
 /// A lone head's probability is its own number, however close to one: it
 /// is not a sum, which the rounding of its terms could bring to one
-/// (src/ground/normalize.rs, `whole`). `0.999999995::a` leaves `a` false
+/// (src/ground/front/normalize.rs, `whole`). `0.999999995::a` leaves `a` false
 /// with 5e-9, as a fact and as a rule's head; the old switches took either
 /// as certain, within 1e-8 of one, and found the evidence inconsistent.
 /// Two heads within 1e-8 of one are still a full distribution, divided by

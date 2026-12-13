@@ -1,5 +1,5 @@
 % Two gates, one an input of the other: h is the AND of g and c, g the OR of
-% a and b, both facts of probability one half (src/ground/condition.rs,
+% a and b, both facts of probability one half (src/ground/finish/condition.rs,
 % gates). k(7) wants h or d, so both stay facts with their clauses (and
 % the queries read them). P(e) = 0.25 * P((a or b) c or d): P(a or b) =
 % 1 - 0.8 * 0.4 = 0.68, with c 0.204, or d 1 - 0.796 * 0.9 = 0.2836, P(e) =

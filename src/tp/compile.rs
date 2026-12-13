@@ -240,7 +240,7 @@ pub(crate) fn fact_variables(gp: &GroundProgram, order: &[AtomId]) -> Vec<Option
 /// conjunction, and negate it back for each positive read of `a`; the
 /// primal built `¬body` and negated it. Stored so, only a negative read
 /// negates it. On the circuits a bit-blasting front end builds, two thirds
-/// of the atoms are gates of one rule (`ground::steps`).
+/// of the atoms are gates of one rule (`ground::layout::steps`).
 fn conjoined(gp: &GroundProgram, rules: &[usize]) -> bool {
     matches!(rules, &[r] if !gp.rules()[r].pairs)
 }

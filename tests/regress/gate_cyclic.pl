@@ -3,7 +3,7 @@
 % both. ProbLog's least model reads `g1 :- g2. g2 :- g1, b.` as g1 = g2 =
 % false where a is false and b true, where the clauses admit both values:
 % of the two definitions one is found and the other refused, whose clauses
-% stay and read the first, so both stay facts (src/ground/condition.rs,
+% stay and read the first, so both stay facts (src/ground/finish/condition.rs,
 % gates). Worlds of g1 and g2 per a and b: a, one (g1, g2 = b); not a, b,
 % two; neither, one. P(e) = 0.25 * (0.3 + 0.7 * 0.6 * 2 + 0.7 * 0.4) =
 % 0.355; P(g1, e) = 0.25 * (0.3 + 0.42) = 0.18, P(g2, e) = 0.25 * (0.18 +

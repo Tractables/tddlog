@@ -3,7 +3,7 @@
 Implementer's note. Source: https://starai.cs.ucla.edu/papers/ChengPROBPROG21.pdf.
 The paper generalizes the parameter sharing of Bayesian network encodings
 (Chavira and Darwiche 2008) to a program transformation on Dice programs.
-tddlog keeps its local form as switch sharing (`src/ground/rows.rs`: in
+tddlog keeps its local form as switch sharing (`src/ground/finish/rows.rs`: in
 every table whose rows exclude each other in the weighted CNF, narrowed
 to the tables where it pays in the compile), beside row classes and
 clause tables ([design.md](../design.md)).

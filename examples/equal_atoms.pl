@@ -1,4 +1,4 @@
-% Grounded from its source (src/ground/linear.rs), the closure gets a
+% Grounded from its source (src/ground/front/linear.rs), the closure gets a
 % chain atom $r_path_2(1,Y) for every path(1,Y), with the same rules
 % wherever Y is not 1, and grounding merges each chain atom into its path
 % atom. A queried atom is not merged away: p1 and q1 have the same bodies

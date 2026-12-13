@@ -1003,7 +1003,7 @@ mod tests {
     #[test]
     fn engine_stops_preserve_conditionals_in_both_formulations_and_rewrites() {
         // Evidence that fixes no atom, so that the grounder keeps all three
-        // observations (src/ground/condition.rs). Of the 16 worlds of f(0)
+        // observations (src/ground/finish/condition.rs). Of the 16 worlds of f(0)
         // to f(3), 9 have g false and k true, 2 of them h0 and 2 h2.
         let source = "0.5::f(0). 0.5::f(1). 0.5::f(2). 0.5::f(3).
             0.5::f(4). 0.5::f(5). 0.5::f(6). 0.5::f(7).

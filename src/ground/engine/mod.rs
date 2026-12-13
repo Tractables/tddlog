@@ -21,8 +21,8 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::normalize::{Facts, NormProgram, Weights};
-use super::schedule::literal_vars;
+use super::front::normalize::{Facts, NormProgram, Weights};
+use super::front::schedule::literal_vars;
 use super::{AtomId, GLit, GroundProgram, GroundRule, Prob};
 use crate::syntax::{Args, Atom, Clause, Literal, Name, Term};
 
@@ -503,7 +503,7 @@ pub(crate) fn safe(norm: &NormProgram) -> bool {
     let switches: FxHashSet<(&str, usize)> =
         norm.switches.keys().map(|(n, k)| (&**n, *k)).collect();
     norm.rules.iter().all(|c| {
-        super::magic::ground_clause(c)
+        super::front::magic::ground_clause(c)
             || schedule_rule(
                 c,
                 |i| match &c.body[i] {
@@ -519,7 +519,7 @@ pub(crate) fn safe(norm: &NormProgram) -> bool {
 /// The keys of the relations of the predicates given by facts: the
 /// argument positions at which no two of a predicate's facts agree, so
 /// that an atom with a variable bound there yields at most one tuple
-/// ([`schedule_keyed`](crate::ground::schedule::schedule_keyed)), as a successor relation's facts `next(T, T1)` do
+/// ([`schedule_keyed`](crate::ground::front::schedule::schedule_keyed)), as a successor relation's facts `next(T, T1)` do
 /// at each argument. A position counts only where a rule reads the
 /// predicate with a variable there that another of its body literals also
 /// reads, the one place a join can bind it before the atom; there, its
@@ -651,7 +651,7 @@ fn ground_with(
             return Ok(None);
         }
     }
-    let mut pruner = by_levels.then(super::aig::Pruner::new);
+    let mut pruner = by_levels.then(super::finish::aig::Pruner::new);
     let mut keys = 0;
     for (k, stratum) in strata.iter().enumerate() {
         // A stratum without rules derives nothing: every switch predicate
@@ -742,7 +742,7 @@ fn register_program<'a>(
 
     let strata = stratify(g);
     // A findall reads its goal's tuples once they are complete, in a lower
-    // stratum. The plain program's findalls do ([`super::terms`]); the
+    // stratum. The plain program's findalls do ([`super::front::terms`]); the
     // magic rewrite's demand can close a loop through one, and the plain
     // program is ground then.
     if !norm.counted.is_empty() {

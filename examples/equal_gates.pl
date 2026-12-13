@@ -3,7 +3,7 @@
 % x + y is computed twice, by the gates of s and of t, and t's upper bits
 % read t's own carry, so they have s's rules only once that carry is
 % merged into s's. The grounder merges each gate with an earlier gate's
-% rules into it, so that each is compiled once (src/ground/aig.rs,
+% rules into it, so that each is compiled once (src/ground/finish/aig.rs,
 % `reduce`); a queried or observed gate stays.
 % Run with `tddlog examples/equal_gates.pl`; `tddlog --ground examples/equal_gates.pl`
 % prints the program the grounder writes.

@@ -2,7 +2,7 @@
 //! annotated disjunctions, and as rules, a two-valued variable one atom
 //! read negatively for its other value, a variable of more values each
 //! value a rule that reads the earlier values negatively
-//! (src/ground/negation.rs). Each writing's answers against an enumeration
+//! (src/ground/finish/negation.rs). Each writing's answers against an enumeration
 //! of the worlds, under the strategies, and what the grounder makes of the
 //! rules.
 
@@ -638,7 +638,7 @@ fn over_bits() -> [(&'static str, String); 2] {
 
 #[test]
 fn a_network_written_over_bits_answers_as_the_enumeration() {
-    // Written over their values (src/ground/values.rs).
+    // Written over their values (src/ground/finish/values.rs).
     let expected = enumerated();
     for (writing, source) in over_bits() {
         for strategy in [
@@ -719,7 +719,7 @@ fn a_network_written_over_its_values_is_left_as_written() {
 /// (a disjunction of cubes over them), read as values: it owns the flips,
 /// and its one row's distribution is the sum over their worlds, which
 /// takes more steps than the row could write. The pass leaves it as
-/// written (src/ground/values.rs, the bounds), and it answers as the
+/// written (src/ground/finish/values.rs, the bounds), and it answers as the
 /// enumeration of the flips.
 #[test]
 fn a_variable_computed_from_many_flips_is_left_as_written() {
@@ -887,7 +887,7 @@ fn a_private_variable_left_as_bits_reads_the_views_it_shares_with_its_reader() {
 /// bits, a flip a bit; a uniform of 16 bits over 40 000 values, which Dice
 /// draws bit by bit from its masses; and a `discrete` of 300 values, 9 bits
 /// drawn so, its masses 1 to 300 over their sum. Each stays as bits
-/// (src/ground/values.rs), and answers as computed by hand.
+/// (src/ground/finish/values.rs), and answers as computed by hand.
 #[test]
 fn wide_integers_read_by_comparisons_stay_as_bits() {
     let total = 300.0 * 301.0 / 2.0;
@@ -1162,7 +1162,7 @@ fn a_chain_written_step_by_step_answers_as_its_recurrence() {
 
 /// A step recursion answers alike with its recursive call written before
 /// its step or after it: the bound-end rewrite reads both alike
-/// (src/ground/linear.rs). `s(p, T)` holds from `h(p, T - 1)`, or from
+/// (src/ground/front/linear.rs). `s(p, T)` holds from `h(p, T - 1)`, or from
 /// `s(p, T - 1)` where `q(p, T - 1)` does not hold; by hand,
 /// P(s(p, 2)) = 1 - 0.5 (1 - 0.5 x 0.7) and P(s(p, 3)) = 1 - 0.5 (1 -
 /// P(s(p, 2))).

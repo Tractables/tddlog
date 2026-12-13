@@ -1,5 +1,5 @@
 % A path relation written right-recursively and queried from bound
-% sources: grounded from those sources (src/ground/linear.rs), it needs
+% sources: grounded from those sources (src/ground/front/linear.rs), it needs
 % the nodes reachable from 1 and 2 rather than path(X,Y) for every X.
 % A step may not pass through a closed node.
 % Run with `tddlog examples/linear_path.pl`; `tddlog --ground examples/linear_path.pl`

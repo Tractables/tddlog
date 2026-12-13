@@ -1,4 +1,4 @@
-//! Choices read under exclusive contexts (src/ground/contexts.rs) on a
+//! Choices read under exclusive contexts (src/ground/finish/contexts.rs) on a
 //! Caesar cipher: the answers against the posterior computed by hand, with
 //! the choices read through a fact per context and as written, and which
 //! choices are read so.

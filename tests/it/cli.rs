@@ -110,7 +110,7 @@ fn an_answer_under_1e_4_is_written_in_scientific_notation() {
 
 #[test]
 fn every_strategy_the_usage_names_gives_the_same_lines() {
-    // Not alarm.pl: its evidence fixes `alarm` (src/ground/condition.rs),
+    // Not alarm.pl: its evidence fixes `alarm` (src/ground/finish/condition.rs),
     // and then no atom is read through an indicator, which `families`
     // refuses.
     let plain = tddlog(&["examples/query_beside_evidence.pl"]);
@@ -179,7 +179,7 @@ fn ground_prints_the_ground_program_a_strategy_compiles() {
     // reader reads a copy, `'$v'(atom, reader)`, a fact of probability 0.5,
     // and the link `'$d'(atom, reader)` that ties it to the atom is
     // observed true. dice_murder's evidence fixes the atoms it read
-    // (src/ground/condition.rs).
+    // (src/ground/finish/condition.rs).
     let out = tddlog(&[
         "--ground",
         "--vtree",
@@ -199,7 +199,7 @@ fn ground_prints_the_ground_program_a_strategy_compiles() {
         "{printed}"
     );
     // A strategy compiles linear recursion written without recursion
-    // (src/ground/eliminate.rs), its order printed as a comment and its
+    // (src/ground/layout/eliminate.rs), its order printed as a comment and its
     // labels named for what they mean: `'$via'(I,J,K)`, `J` following from
     // `I` through the first `K` atoms of the order, `I` an atom of the
     // component or `true`; auto chooses its trials from the program as

@@ -1,6 +1,6 @@
 % gate_nested.pl with nothing reading h: k(7) wants a or c. h goes with its
 % definition, then g, which only h read, and b, which only g read
-% (src/ground/condition.rs, gates). P(e) = 0.25 * (1 - 0.8 * 0.7) = 0.11;
+% (src/ground/finish/condition.rs, gates). P(e) = 0.25 * (1 - 0.8 * 0.7) = 0.11;
 % P(a | e) = 0.2 / 0.44.
 0.5::h.
 0.2::a.
