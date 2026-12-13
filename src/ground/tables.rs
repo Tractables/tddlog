@@ -118,6 +118,12 @@ impl Tables {
         order
     }
 
+    /// The index of a derived atom's component in dependency order;
+    /// `usize::MAX` for a fact.
+    pub(crate) fn position(&self, a: AtomId) -> usize {
+        self.position[a as usize]
+    }
+
     /// The table of a derived atom: its exclusive set's index, or the number
     /// of sets plus the atom.
     pub(crate) fn of(&self, a: AtomId) -> usize {

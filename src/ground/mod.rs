@@ -597,14 +597,15 @@ fn simplified(mut gp: GroundProgram, opts: &GroundOptions, write_values: bool) -
             Stage::Settled(settled)
         }
         None => {
-            let mut structure = Structure::of(&gp);
-            let unfolded = negation::unfold(&mut gp, &structure);
+            let tables = Tables::of_structure(&gp, Structure::of(&gp));
+            let unfolded = negation::unfold(&mut gp, &tables);
             if unfolded > 0 {
                 gp.stats.unfolded += unfolded;
                 simplify::restrict_to_relevant(&mut gp);
-                structure = Structure::of(&gp);
+                Stage::Structured(Structure::of(&gp))
+            } else {
+                Stage::Structured(tables.into_structure())
             }
-            Stage::Structured(structure)
         }
     };
     Simplified { gp, stage }

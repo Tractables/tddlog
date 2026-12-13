@@ -28,10 +28,11 @@
 //! them only keeps equal gates apart.
 //!
 //! Two bodies clash where a literal of one is the negation of a literal of
-//! the other, or they read two different atoms of an exclusive set, or two
-//! atoms one of which every rule reads the other negatively (`x(1)` and
-//! `x(2)` above, before the table is unfolded: the parents of a table are
-//! often written so too). The rule of `a` left is found by its context:
+//! the other, or they read two different atoms of an exclusive set
+//! ([`Tables::clash`]), or two atoms one of which every rule reads the
+//! other negatively (`x(1)` and `x(2)` above, before the table is
+//! unfolded: the parents of a table are often written so too). The rule
+//! of `a` left is found by its context:
 //! its literals but the facts that one rule alone reads, a row's switches.
 //! The contexts of `a`'s rules are checked to clash pairwise once, and a
 //! rule whose context is `B`'s is then the only one of `a`'s that need
@@ -49,8 +50,8 @@
 use rustc_hash::FxHashMap;
 
 use crate::ground::program::Lists;
-use crate::ground::structure::Structure;
-use crate::ground::{AtomId, AtomKind, GLit, GroundProgram, GroundRule};
+use crate::ground::tables::Tables;
+use crate::ground::{AtomId, AtomKind, GLit, GroundProgram, GroundRule, RulesByHead};
 use crate::syntax::{Args, Atom, Compound};
 
 /// What a negated atom is under the rest of the rule that reads it.
@@ -63,38 +64,31 @@ enum Unfolded {
     False,
 }
 
-/// In `gp`, whose structure is `structure`, every negated atom unfolded
-/// under its rule as described above, the atoms in reverse dependency
-/// order, each atom read as it is written.
+/// In `gp`, whose tables are `tables`, every negated atom unfolded under
+/// its rule as described above, the atoms in reverse dependency order,
+/// each atom read as it is written.
 /// Returns how many literals were unfolded and rules dropped; `gp` is
-/// unchanged if none was, and its structure is to be found again if any
+/// unchanged if none was, and its tables are to be found again if any
 /// was.
-pub(in crate::ground) fn unfold(gp: &mut GroundProgram, structure: &Structure) -> usize {
-    let n = gp.num_atoms();
-    let mut position = vec![usize::MAX; n];
-    for (i, scc) in structure.sccs.iter().enumerate() {
-        for &a in scc {
-            position[a as usize] = i;
-        }
-    }
-    if !has_unfold_candidates(gp, &position) {
+pub(in crate::ground) fn unfold(gp: &mut GroundProgram, tables: &Tables) -> usize {
+    if !has_unfold_candidates(gp, tables) {
         return 0;
     }
-    let by_head = &structure.by_head;
-    let (set_of, once, excluded) = exclusivity_and_once(gp, structure);
+    let by_head = tables.by_head();
+    let (once, excluded) = once_and_excluded(gp, by_head);
+    // Two atoms one of which every rule reads the other negatively.
+    let excludes = |a: AtomId, b: AtomId| {
+        excluded[a as usize].binary_search(&b).is_ok()
+            || excluded[b as usize].binary_search(&a).is_ok()
+    };
     let clash = |x: &[GLit], y: &[GLit]| {
-        x.iter().any(|&l| {
-            y.contains(&l.negated())
-                || (l.is_positive()
+        tables.clash(x, y)
+            || x.iter().any(|&l| {
+                l.is_positive()
                     && y.iter().any(|&m| {
-                        m.is_positive()
-                            && m.atom() != l.atom()
-                            && ((set_of[l.atom() as usize] != usize::MAX
-                                && set_of[l.atom() as usize] == set_of[m.atom() as usize])
-                                || excluded[l.atom() as usize].binary_search(&m.atom()).is_ok()
-                                || excluded[m.atom() as usize].binary_search(&l.atom()).is_ok())
-                    }))
-        })
+                        m.is_positive() && m.atom() != l.atom() && excludes(l.atom(), m.atom())
+                    })
+            })
     };
     let context = |body: &[GLit]| {
         let mut c: Vec<GLit> = body
@@ -116,7 +110,7 @@ pub(in crate::ground) fn unfold(gp: &mut GroundProgram, structure: &Structure) -
     let mut count = 0;
     let mut rest: Vec<GLit> = Vec::new();
     let mut negated: Vec<(usize, usize)> = Vec::new();
-    for &h in structure.sccs.iter().rev().flatten() {
+    for h in tables.order().into_iter().rev() {
         for &ri in &by_head[h as usize] {
             'rule: loop {
                 // The latest atom read negatively first: the rules of `a`
@@ -128,8 +122,8 @@ pub(in crate::ground) fn unfold(gp: &mut GroundProgram, structure: &Structure) -
                 negated.extend(
                     body.iter()
                         .enumerate()
-                        .filter(|&(_, &l)| earlier_sibling(gp, &position, h, l))
-                        .map(|(k, l)| (position[l.atom() as usize], k)),
+                        .filter(|&(_, &l)| earlier_sibling(gp, tables, h, l))
+                        .map(|(k, l)| (tables.position(l.atom()), k)),
                 );
                 negated.sort_unstable_by(|x, y| y.cmp(x));
                 let step = negated.iter().find_map(|&(_, k)| {
@@ -196,13 +190,13 @@ pub(in crate::ground) fn unfold(gp: &mut GroundProgram, structure: &Structure) -
 
 /// A negated derived atom of the head's predicate, of an earlier
 /// component: an earlier value of the head's table.
-fn earlier_sibling(gp: &GroundProgram, position: &[usize], head: AtomId, l: GLit) -> bool {
+fn earlier_sibling(gp: &GroundProgram, tables: &Tables, head: AtomId, l: GLit) -> bool {
     !l.is_positive()
-        && position[l.atom() as usize] < position[head as usize]
+        && tables.position(l.atom()) < tables.position(head)
         && gp.atoms()[l.atom() as usize].signature() == gp.atoms()[head as usize].signature()
 }
 
-fn has_unfold_candidates(gp: &GroundProgram, position: &[usize]) -> bool {
+fn has_unfold_candidates(gp: &GroundProgram, tables: &Tables) -> bool {
     // A fact read negatively by a rule of an atom of its predicate, a
     // table's first value ([`unfold`]'s last step).
     let sibling_fact = |head: AtomId, l: GLit| {
@@ -213,21 +207,12 @@ fn has_unfold_candidates(gp: &GroundProgram, position: &[usize]) -> bool {
     gp.rules().iter().any(|r| {
         r.body
             .iter()
-            .any(|&l| earlier_sibling(gp, position, r.head, l) || sibling_fact(r.head, l))
+            .any(|&l| earlier_sibling(gp, tables, r.head, l) || sibling_fact(r.head, l))
     })
 }
 
-fn exclusivity_and_once(
-    gp: &GroundProgram,
-    structure: &Structure,
-) -> (Vec<usize>, Vec<bool>, Lists<AtomId>) {
+fn once_and_excluded(gp: &GroundProgram, by_head: &RulesByHead) -> (Vec<bool>, Lists<AtomId>) {
     let n = gp.num_atoms();
-    let mut set_of = vec![usize::MAX; n];
-    for (i, set) in structure.sets.iter().enumerate() {
-        for &a in set {
-            set_of[a as usize] = i;
-        }
-    }
     // The facts one rule alone reads, which no query or evidence names: a
     // row's switches, left out of the contexts.
     let mut readers = vec![0u8; n];
@@ -244,7 +229,7 @@ fn exclusivity_and_once(
     // The atoms every rule of each atom reads negatively, sorted.
     let mut excluded: Vec<(usize, AtomId)> = Vec::new();
     let mut common: Vec<AtomId> = Vec::new();
-    for (h, rules) in structure.by_head.iter().enumerate() {
+    for (h, rules) in by_head.iter().enumerate() {
         let Some((&first, others)) = rules.split_first() else {
             continue;
         };
@@ -264,7 +249,7 @@ fn exclusivity_and_once(
         excluded.extend(common.iter().map(|&x| (h, x)));
     }
     let excluded = Lists::new(n, || excluded.iter().copied());
-    (set_of, once, excluded)
+    (once, excluded)
 }
 
 fn alias_value_facts(gp: &mut GroundProgram, excluded: &Lists<AtomId>) -> usize {
