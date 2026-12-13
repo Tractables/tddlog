@@ -444,7 +444,7 @@ impl<'a> Grounder<'a> {
         self.rels[pred as usize].get(args)
     }
 
-    fn fixed(&self, id: AtomId) -> Option<bool> {
+    fn proved_value(&self, id: AtomId) -> Option<bool> {
         self.fixed.get(id as usize).copied().flatten()
     }
 
@@ -458,7 +458,7 @@ impl<'a> Grounder<'a> {
 
     /// Whether atom `id` is true in every world by a rule whose body
     /// atoms are ([`ground_body`](walk::ground_body)).
-    fn certain(&self, id: AtomId) -> bool {
+    fn is_certain(&self, id: AtomId) -> bool {
         self.certain.get(id as usize).copied().unwrap_or(false)
     }
 
@@ -809,7 +809,7 @@ fn load(g: &mut Grounder, p: PredId, f: &Facts, demanded: bool) {
             }
             g.unread[at] = true;
         }
-        if g.certain(id) {
+        if g.is_certain(id) {
             continue;
         }
         if g.weights.len() <= at {

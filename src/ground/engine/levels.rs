@@ -348,7 +348,7 @@ fn prune_key(
     // dead branches at the loop's end (pmc1 at 150 steps grounded 46 903
     // atoms where its count written as a number grounds 32 845).
     let known = |x: AtomId| {
-        if g.certain(x) {
+        if g.is_certain(x) {
             Some(true)
         } else if g.key_of(x).is_some() && !g.derived(x) {
             Some(false)
@@ -380,7 +380,7 @@ fn emit(g: &mut Grounder, key: Key, p: PredId, args: Vec<Val>, body: Vec<GLit>) 
         if let GLit::Neg(x) = l
             && g.key_of(x).is_some_and(|k| k < key)
         {
-            match (g.derived(x), g.fixed(x)) {
+            match (g.derived(x), g.proved_value(x)) {
                 (false, _) | (true, Some(false)) => continue,
                 (true, Some(true)) => return,
                 (true, None) => {}

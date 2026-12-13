@@ -101,7 +101,7 @@ pub(super) trait Source {
     /// Whether atom `a` is true in every world, or in none.
     fn truth(&mut self, a: u32) -> Option<bool>;
     /// The proofs known of each atom ([`proofs`]).
-    fn known(&mut self) -> &mut FxHashMap<u32, Rc<[Proof]>>;
+    fn proof_memo(&mut self) -> &mut FxHashMap<u32, Rc<[Proof]>>;
     /// The list of `items`.
     fn list(&mut self, items: &[Val]) -> Val;
     /// Atom `a`, as written.
@@ -129,7 +129,7 @@ fn proofs_on(
     what: &str,
     path: &mut Vec<u32>,
 ) -> Result<Rc<[Proof]>, GroundError> {
-    if let Some(p) = src.known().get(&a) {
+    if let Some(p) = src.proof_memo().get(&a) {
         return Ok(p.clone());
     }
     if path.contains(&a) {
@@ -214,7 +214,7 @@ fn proofs_on(
             Rc::from(out)
         }
     };
-    src.known().insert(a, out.clone());
+    src.proof_memo().insert(a, out.clone());
     Ok(out)
 }
 

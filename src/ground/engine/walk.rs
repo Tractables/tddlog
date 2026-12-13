@@ -112,11 +112,11 @@ impl lists::Source for Grounder<'_> {
             Some(Weights::Fixed(q)) if *q == Prob::TRUE => Some(true),
             Some(Weights::Fixed(q)) if *q == Prob::FALSE => Some(false),
             Some(_) => None,
-            None => self.fixed(a).or(self.certain(a).then_some(true)),
+            None => self.proved_value(a).or(self.is_certain(a).then_some(true)),
         }
     }
 
-    fn known(&mut self) -> &mut FxHashMap<u32, Rc<[lists::Proof]>> {
+    fn proof_memo(&mut self) -> &mut FxHashMap<u32, Rc<[lists::Proof]>> {
         &mut self.proofs
     }
 
@@ -699,7 +699,7 @@ fn keep_walked(g: &mut Grounder, rule: &IRule, subst: &[Option<Val>], body_atoms
     // of deterministic facts, PSouffle's `equal_assign`, derives each
     // of its atoms once per atom between, and kept a rule for each.
     let counted = rule.counted.is_some();
-    if !counted && g.certain(head) {
+    if !counted && g.is_certain(head) {
         return;
     }
     let mut body = body_atoms.to_vec();
@@ -711,7 +711,7 @@ fn keep_walked(g: &mut Grounder, rule: &IRule, subst: &[Option<Val>], body_atoms
     if !counted
         && body
             .iter()
-            .all(|l| matches!(*l, GLit::Pos(a) if g.certain(a)))
+            .all(|l| matches!(*l, GLit::Pos(a) if g.is_certain(a)))
     {
         if g.certain.len() <= head as usize {
             g.certain.resize(head as usize + 1, false);
@@ -862,7 +862,7 @@ fn take(
                 }
                 let mark = trail.len();
                 let id = rel.ids[t];
-                let fixed = g.fixed(id);
+                let fixed = g.proved_value(id);
                 if !unify_args(args, tuple, subst, trail) || fixed == Some(false) {
                     unbind(subst, trail, mark);
                     continue;
@@ -940,7 +940,7 @@ fn take_once(
             let Some(id) = with_resolved(args, subst, |vals| g.lookup_atom(p, vals)) else {
                 return false;
             };
-            let fixed = g.fixed(id);
+            let fixed = g.proved_value(id);
             if fixed == Some(false) {
                 return false;
             }
@@ -962,8 +962,8 @@ fn take_once(
                 // drops its body: cplint's left-corner grammar demanded
                 // every derivation of a goal's third clause behind
                 // `\+ lc(G, B, rule(G, [B|_]))`, which holds nowhere.
-                Some(id) if g.fixed(id) == Some(true) || g.certain(id) => false,
-                Some(id) if g.fixed(id) == Some(false) => {
+                Some(id) if g.proved_value(id) == Some(true) || g.is_certain(id) => false,
+                Some(id) if g.proved_value(id) == Some(false) => {
                     push_body_lit(g, rule, i, None, body_atoms);
                     true
                 }

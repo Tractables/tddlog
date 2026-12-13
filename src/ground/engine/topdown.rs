@@ -2212,7 +2212,7 @@ impl lists::Source for TopDown<'_> {
         }
     }
 
-    fn known(&mut self) -> &mut FxHashMap<u32, Rc<[lists::Proof]>> {
+    fn proof_memo(&mut self) -> &mut FxHashMap<u32, Rc<[lists::Proof]>> {
         &mut self.proofs
     }
 
