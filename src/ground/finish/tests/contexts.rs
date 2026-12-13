@@ -1,4 +1,3 @@
-
 use crate::GroundOptions;
 
 fn ground(source: &str, contexts: bool) -> crate::GroundProgram {

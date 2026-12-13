@@ -1,4 +1,3 @@
-
 use super::{AtomId, GLit, Graph, Pruner, Sweep, SweepStats, WORDS};
 use GLit::{Neg, Pos};
 

@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::ground::program::test_program;
 use crate::syntax::Atom;

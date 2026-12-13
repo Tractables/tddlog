@@ -1,4 +1,3 @@
-
 use crate::GroundOptions;
 use crate::ground::structure::Structure;
 

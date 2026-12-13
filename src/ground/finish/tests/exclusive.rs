@@ -1,4 +1,3 @@
-
 use crate::ground::structure::Structure;
 
 fn sets_of(source: &str) -> Vec<Vec<String>> {

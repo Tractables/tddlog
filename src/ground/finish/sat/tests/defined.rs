@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::ground::finish::sat::testing::{add_gates, draws, models, random_clauses};
 

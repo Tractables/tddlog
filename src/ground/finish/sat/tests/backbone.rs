@@ -1,4 +1,3 @@
-
 use super::*;
 
 /// DIMACS-style clauses, 1-based and signed, as `search` takes them.

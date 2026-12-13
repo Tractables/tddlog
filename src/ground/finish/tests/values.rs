@@ -1,4 +1,3 @@
-
 use crate::GroundOptions;
 
 /// What the pass writes it leaves as it is: a program written over its

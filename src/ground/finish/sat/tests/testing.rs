@@ -1,4 +1,3 @@
-
 use super::solver::Lit;
 
 /// The models of `clauses` over `n` variables, at most 16, as bit sets.

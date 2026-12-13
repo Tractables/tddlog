@@ -1,4 +1,3 @@
-
 use super::*;
 
 /// DIMACS-style literals, 1-based and signed, as the solver's.
