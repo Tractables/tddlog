@@ -17,6 +17,43 @@ use tddlog::{Format, Input, Options, Progress, Strategy};
 
 use stats::{ground_line, print_stats};
 
+/// `print!` that ends the run through [`stdout_failed`] where stdout
+/// refuses the write, rather than panicking.
+macro_rules! out {
+    ($($arg:tt)*) => {
+        if let Err(e) = std::io::stdout().lock().write_fmt(format_args!($($arg)*)) {
+            stdout_failed(e)
+        }
+    };
+}
+
+/// `println!` that ends the run through [`stdout_failed`] where stdout
+/// refuses the write, rather than panicking.
+macro_rules! outln {
+    ($($arg:tt)*) => {
+        out!("{}\n", format_args!($($arg)*))
+    };
+}
+
+/// Ends the run on a write to stdout that failed. A reader that stopped
+/// early (`head`, a pager that quit) leaves a broken pipe: the process
+/// ends by SIGPIPE, silently, as `main` arranges for the kernel to do. The
+/// kernel does not always send it (macOS returned the error alone to a
+/// large write), so it is raised here. Any other error is reported.
+fn stdout_failed(e: std::io::Error) -> ! {
+    if e.kind() == std::io::ErrorKind::BrokenPipe {
+        #[cfg(unix)]
+        unsafe {
+            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+            libc::raise(libc::SIGPIPE);
+        }
+        // Reached where SIGPIPE is blocked, or off Unix.
+        std::process::exit(1);
+    }
+    eprintln!("cannot write to stdout: {e}");
+    std::process::exit(1);
+}
+
 const USAGE: &str = "\
 usage: tddlog [options] <program.pl | program.dice | network> [argument ...]
 
@@ -336,7 +373,9 @@ fn main() -> ExitCode {
     // write after that fails and `print!` panics. With the default action
     // restored the process ends by SIGPIPE at the first such write, as
     // other Unix tools do, without a message and without computing output
-    // nobody reads; this covers every write to stdout and stderr at once.
+    // nobody reads. Writes to stdout go through `out!`, `outln!` and
+    // `stdout_failed`, which end the run so too where the kernel returned
+    // the error without the signal.
     #[cfg(unix)]
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
@@ -393,11 +432,11 @@ fn command() -> ExitCode {
     let args = match parse_args() {
         Ok(Request::Run(a)) => a,
         Ok(Request::Help) => {
-            println!("{USAGE}");
+            outln!("{USAGE}");
             return ExitCode::SUCCESS;
         }
         Ok(Request::Version) => {
-            println!("tddlog {}", env!("CARGO_PKG_VERSION"));
+            outln!("tddlog {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
         Err(msg) => {
@@ -503,7 +542,7 @@ fn answer(args: &Args, trace_file: &mut Option<std::fs::File>) -> ExitCode {
             );
             return ExitCode::from(2);
         };
-        print!("{program}");
+        out!("{program}");
         return ExitCode::SUCCESS;
     }
     match run(args, &input, &front, (&data, trace_file.take())) {
@@ -563,11 +602,11 @@ fn run(
         ..Options::default()
     };
     if args.ground_only {
-        print!("{}", tddlog::rewritten(&input.program, &options)?);
+        out!("{}", tddlog::rewritten(&input.program, &options)?);
         return Ok(());
     }
     if args.layout_only {
-        print!("{}", tddlog::layout(&input.program, &options)?);
+        out!("{}", tddlog::layout(&input.program, &options)?);
         return Ok(());
     }
     if args.cnf_only {
@@ -579,9 +618,9 @@ fn run(
         // Written through a buffer: a line at a time, a CNF of millions of
         // clauses took a write each.
         let mut out = std::io::BufWriter::new(std::io::stdout().lock());
-        write!(out, "{cnf}")
-            .and_then(|()| out.flush())
-            .expect("stdout takes the CNF");
+        if let Err(e) = write!(out, "{cnf}").and_then(|()| out.flush()) {
+            stdout_failed(e);
+        }
         return Ok(());
     }
     let mut ground_secs = 0.0;
@@ -634,10 +673,10 @@ fn run(
         }
     };
     match &solution.answers {
-        None => println!("evidence is inconsistent: probability zero"),
+        None => outln!("evidence is inconsistent: probability zero"),
         Some(answers) => {
             for r in answers {
-                println!("{r}:\t{}", answer_text(r.probability, args.precision));
+                outln!("{r}:\t{}", answer_text(r.probability, args.precision));
             }
         }
     }
@@ -650,7 +689,7 @@ fn run(
             None => "P(e)",
             Some(_) => "Z",
         };
-        println!("{}", magnitude_line(label, p, log10, args.precision));
+        outln!("{}", magnitude_line(label, p, log10, args.precision));
     }
     // The process ends once the answers are out, and what the solution
     // holds is left to the exit rather than freed piece by piece: freeing

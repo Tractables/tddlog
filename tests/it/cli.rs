@@ -698,33 +698,58 @@ fn the_design_pages_walk_through_alarm_matches_the_binary() {
 fn a_reader_that_stops_after_one_line_ends_the_run_without_a_panic() {
     // `tddlog ... | head -1`: the reader closes the pipe after one line, and
     // the binary ends as other Unix tools do, by SIGPIPE, with nothing on
-    // stderr. Each output is larger than a pipe's buffer (64 KiB), so the
-    // binary still writes after the reader has gone.
+    // stderr. Each output is several times a pipe's buffer (64 KiB) and the
+    // reader's (8 KiB), so the binary must still write after the reader has
+    // gone. The second run of each blocks SIGPIPE in the binary, so a write
+    // gets the error alone, as macOS returned it to a large write: the
+    // binary ends then with status 1, again with nothing on stderr.
     use std::io::{BufRead, BufReader};
-    use std::os::unix::process::ExitStatusExt;
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::process::Stdio;
     let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli_closed_stdout.pl");
-    let program: String = (0..8000)
-        .map(|i| format!("0.5::p({i}).\nquery(p({i})).\n"))
+    let atom = "an_atom_with_a_long_name_so_that_each_line_of_output_is_long";
+    let program: String = (0..20_000)
+        .map(|i| format!("0.5::{atom}({i}).\nquery({atom}({i})).\n"))
         .collect();
     std::fs::write(&path, program).unwrap();
     let path = path.to_str().unwrap();
     for args in [&[][..], &["--ground"], &["--cnf"]] {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_tddlog"))
-            .args(args)
-            .arg(path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut reader = BufReader::new(child.stdout.take().unwrap());
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        assert!(!line.is_empty(), "{args:?}");
-        drop(reader);
-        let out = child.wait_with_output().unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.is_empty(), "{args:?}: {stderr}");
-        assert_eq!(out.status.signal(), Some(13), "{args:?}: {:?}", out.status);
+        for blocked in [false, true] {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_tddlog"));
+            command
+                .args(args)
+                .arg(path)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            if blocked {
+                // SAFETY: sigemptyset, sigaddset and sigprocmask are
+                // async-signal-safe and allocate nothing.
+                unsafe {
+                    command.pre_exec(|| {
+                        let mut set: libc::sigset_t = std::mem::zeroed();
+                        libc::sigemptyset(&mut set);
+                        libc::sigaddset(&mut set, libc::SIGPIPE);
+                        if libc::sigprocmask(libc::SIG_BLOCK, &set, std::ptr::null_mut()) != 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
+            }
+            let mut child = command.spawn().unwrap();
+            let mut reader = BufReader::new(child.stdout.take().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(!line.is_empty(), "{args:?}");
+            drop(reader);
+            let out = child.wait_with_output().unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.is_empty(), "{args:?} {blocked}: {stderr}");
+            if blocked {
+                assert_eq!(out.status.code(), Some(1), "{args:?}: {:?}", out.status);
+            } else {
+                assert_eq!(out.status.signal(), Some(13), "{args:?}: {:?}", out.status);
+            }
+        }
     }
 }
