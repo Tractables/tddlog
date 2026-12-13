@@ -50,6 +50,7 @@ use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::ground::deps::PredGraph;
 use crate::ground::engine::{GroundError, not_a_list};
 use crate::syntax::{
     Atom, Builtin, CONS, Clause, CmpOp, Collect, Compound, Findall, Literal, NIL, Name, Program,
@@ -894,75 +895,25 @@ fn cone(program: &mut Program, roots: &[NamedPred]) -> Result<FxHashSet<NamedPre
     if roots.is_empty() {
         return Ok(FxHashSet::default());
     }
-    let mut ids: FxHashMap<NamedPred, usize> = FxHashMap::default();
-    let id = |p: NamedPred, ids: &mut FxHashMap<NamedPred, usize>| {
-        let n = ids.len();
-        *ids.entry(p).or_insert(n)
-    };
-    let mut edges: Vec<(usize, usize)> = Vec::new();
-    for c in &program.clauses {
-        for h in &c.heads {
-            let from = id((h.atom.name.clone(), h.atom.args.len()), &mut ids);
-            for l in &c.body {
-                let to = match l {
-                    Literal::Pos(a) | Literal::Neg(a) => (a.name.clone(), a.args.len()),
-                    Literal::Collect(k) => (k.aux.clone(), k.arity),
-                    _ => continue,
-                };
-                let to = id(to, &mut ids);
-                edges.push((from, to));
-            }
-        }
-    }
-    let n = ids.len();
-    let mut out: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for &(a, b) in &edges {
-        out[a].push(b);
-    }
-    let mut reached = vec![false; n];
-    let mut stack: Vec<usize> = roots.iter().map(|r| ids[r]).collect();
-    while let Some(p) = stack.pop() {
-        if !std::mem::replace(&mut reached[p], true) {
-            stack.extend(out[p].iter().copied());
-        }
-    }
-    let names: Vec<&NamedPred> = {
-        let mut v = vec![None; n];
-        for (p, &i) in &ids {
-            v[i] = Some(p);
-        }
-        v.into_iter().map(|p| p.expect("a predicate")).collect()
-    };
-    let mut cyclic: Option<usize> = None;
-    crate::ground::deps::tarjan(
-        n,
-        0..n,
-        |v, (k, _)| {
-            let w = *out[v].get(*k)?;
-            *k += 1;
-            Some(w)
-        },
-        |comp| {
-            // A findall in a cycle reads its own clause, whose list is not
-            // known before the goal's solutions are.
-            let own = comp
-                .iter()
-                .copied()
-                .find(|&p| names[p].0.starts_with(FINDALL_PREFIX));
-            if cyclic.is_none() && (comp.len() > 1 || out[comp[0]].contains(&comp[0])) {
-                cyclic = own;
-            }
-        },
+    let graph = PredGraph::of(&program.clauses, true);
+    let reached = graph.reached(
+        roots
+            .iter()
+            .map(|(name, arity)| graph.ids[&(&**name, *arity)]),
     );
-    if let Some(p) = cyclic {
-        let (name, arity) = names[p];
+    // A findall in a cycle reads its own clause, whose list is not known
+    // before the goal's solutions are.
+    let recursive = graph.recursive(&graph.components());
+    let findall = |&p: &usize| recursive[p] && graph.preds[p].0.starts_with(FINDALL_PREFIX);
+    if let Some(p) = graph.sccs().concat().into_iter().find(findall) {
+        let (name, arity) = graph.preds[p];
         return Err(GroundError::Refused(format!(
             "findall over a goal that reads the findall's own clause, through {name}/{arity}"
         )));
     }
-    let cone: FxHashSet<NamedPred> = (0..n)
-        .filter(|&p| reached[p])
-        .map(|p| names[p].clone())
+    let cone: FxHashSet<NamedPred> = (graph.preds.iter().zip(reached))
+        .filter(|(_, r)| *r)
+        .map(|(&(name, arity), _)| (Name::from(name), arity))
         .collect();
     let mut next = program.clauses.iter().map(|c| c.group).max().unwrap_or(0) + 1;
     for c in &mut program.clauses {

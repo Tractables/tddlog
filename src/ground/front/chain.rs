@@ -29,7 +29,7 @@
 //! recursive component of its own qualifies, with no recursive component
 //! through negation below it, so that `R` is two-valued in every world.
 
-use super::linear::own_component;
+use super::linear::own_components;
 use super::normalize::{NormProgram, Sig};
 use super::schedule::literal_vars;
 use crate::syntax::{Atom, Clause, Literal, Term};
@@ -38,6 +38,7 @@ use crate::syntax::{Atom, Clause, Literal, Term};
 /// or `None` when no predicate qualifies.
 pub(crate) fn linearize(norm: &NormProgram) -> Option<NormProgram> {
     let rules_of = norm.rules_by_sig();
+    let own = own_components(norm);
     // Each predicate's chain rules, its exits and whether only its second
     // argument is bound.
     let mut chains: Vec<(Vec<usize>, Vec<usize>, bool)> = Vec::new();
@@ -51,9 +52,7 @@ pub(crate) fn linearize(norm: &NormProgram) -> Option<NormProgram> {
         if chain.is_empty() || exits.is_empty() {
             continue;
         }
-        if exits.iter().any(|&ri| reads(&norm.rules[ri], sig))
-            || !own_component(norm, &rules_of, sig)
-        {
+        if exits.iter().any(|&ri| reads(&norm.rules[ri], sig)) || !own.contains(sig) {
             continue;
         }
         let left = bound_second_only(norm, rules, sig);

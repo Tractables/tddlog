@@ -5,16 +5,20 @@
 //! depth-first fan-in walk ([`fan_in`]) that orders `program:fanin`'s
 //! facts and `decision`'s spines, and the predicates that depend on
 //! themselves ([`recursive_predicates`]), which the inlining and the sweep
-//! read. Every strongly connected component the grounder finds, of
-//! predicates (`engine`'s strata, the recursive predicates), atoms or
+//! read, and the one predicate dependency graph ([`PredGraph`]). Every
+//! strongly connected component the grounder finds, of predicates
+//! (`engine`'s strata, the recursive predicates, magic's), atoms or
 //! literals (`inline`, the conditioning's equal facts), comes from one
 //! walk ([`tarjan`]).
+
+use std::hash::Hash;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::program::Lists;
 use super::{AtomId, AtomKind, GroundProgram, RulesByHead};
 use crate::disjoint::{find, union};
+use crate::syntax::{Clause, Literal};
 
 /// A program's rules by head ([`GroundProgram::rules_by_head`]) and its
 /// derived atoms' components in dependency order ([`derived_sccs`]), for
@@ -146,10 +150,13 @@ pub(crate) fn tarjan(
 /// The strongly connected components of the graph on `n` nodes with
 /// `edges`, by node, numbered in the order [`tarjan`] completes them;
 /// `usize::MAX` for a node on no edge.
-pub(crate) fn strongly_connected(n: usize, edges: &[(usize, usize)]) -> Vec<usize> {
-    let successors = Lists::new(n, || edges.iter().copied());
+pub(crate) fn strongly_connected<I: Iterator<Item = (usize, usize)>>(
+    n: usize,
+    edges: impl Fn() -> I,
+) -> Vec<usize> {
+    let successors = Lists::new(n, &edges);
     let mut on_edge = vec![false; n];
-    for &(u, v) in edges {
+    for (u, v) in edges() {
         on_edge[u] = true;
         on_edge[v] = true;
     }
@@ -173,44 +180,151 @@ pub(crate) fn strongly_connected(n: usize, edges: &[(usize, usize)]) -> Vec<usiz
     component
 }
 
+/// A predicate dependency graph: a node per predicate, numbered in the
+/// order met, and an edge `(head, body, negated)` from a rule's head to
+/// each predicate its body reads, in the order of the rules and their
+/// bodies. Every predicate graph of the grounder is one: of the source's
+/// rules ([`PredGraph::of`]: magic's bounds and strata, the findalls' cone,
+/// linear's own component), of the engine's compiled rules (its strata)
+/// and of the ground rules ([`recursive_predicates`]).
+#[derive(Default)]
+pub(crate) struct PredGraph<P> {
+    pub(crate) ids: FxHashMap<P, usize>,
+    /// Each node's predicate.
+    pub(crate) preds: Vec<P>,
+    pub(crate) edges: Vec<(usize, usize, bool)>,
+}
+
+impl<'a> PredGraph<(&'a str, usize)> {
+    /// The graph of `rules`, each of its heads a node: a body reads the
+    /// predicate of an atom, positive or negated, and where `findalls` is
+    /// set a findall's auxiliary predicate ([`Literal::Collect`]). This is
+    /// the one place that decides which source literals make an edge; the
+    /// engine's compiled rules read the same, less the switches.
+    pub(crate) fn of(rules: impl IntoIterator<Item = &'a Clause>, findalls: bool) -> Self {
+        let mut graph = PredGraph::default();
+        for c in rules {
+            for h in &c.heads {
+                let h = graph.id(h.atom.signature());
+                for l in &c.body {
+                    let (p, negated) = match l {
+                        Literal::Pos(a) => (a.signature(), false),
+                        Literal::Neg(a) => (a.signature(), true),
+                        Literal::Collect(k) if findalls => ((&*k.aux, k.arity), false),
+                        _ => continue,
+                    };
+                    let b = graph.id(p);
+                    graph.edges.push((h, b, negated));
+                }
+            }
+        }
+        graph
+    }
+}
+
+impl<P: Copy + Eq + Hash> PredGraph<P> {
+    /// The node of `p`, made where `p` has none yet.
+    pub(crate) fn id(&mut self, p: P) -> usize {
+        let n = self.preds.len();
+        let id = *self.ids.entry(p).or_insert(n);
+        if id == n {
+            self.preds.push(p);
+        }
+        id
+    }
+
+    pub(crate) fn successors(&self) -> Lists<usize> {
+        Lists::new(self.preds.len(), || {
+            self.edges.iter().map(|&(h, b, _)| (h, b))
+        })
+    }
+
+    /// Each node's component ([`strongly_connected`]).
+    pub(crate) fn components(&self) -> Vec<usize> {
+        strongly_connected(self.preds.len(), || {
+            self.edges.iter().map(|&(h, b, _)| (h, b))
+        })
+    }
+
+    /// The components as [`tarjan`] stacks them from the nodes in order,
+    /// each after the components it reads.
+    pub(crate) fn sccs(&self) -> Vec<Vec<usize>> {
+        let successors = self.successors();
+        let mut sccs = Vec::new();
+        tarjan(
+            self.preds.len(),
+            0..self.preds.len(),
+            |v, (k, _)| {
+                let w = *successors[v].get(*k)?;
+                *k += 1;
+                Some(w)
+            },
+            |comp| sccs.push(comp.to_vec()),
+        );
+        sccs
+    }
+
+    /// Whether each node depends on itself: it shares its component
+    /// (`component`) with another node, or reads itself.
+    pub(crate) fn recursive(&self, component: &[usize]) -> Vec<bool> {
+        let mut size = vec![0usize; self.preds.len()];
+        for &c in component.iter().filter(|&&c| c != usize::MAX) {
+            size[c] += 1;
+        }
+        let mut recursive: Vec<bool> = component
+            .iter()
+            .map(|&c| c != usize::MAX && size[c] > 1)
+            .collect();
+        for &(h, b, _) in &self.edges {
+            recursive[h] |= h == b;
+        }
+        recursive
+    }
+
+    /// The nodes `roots` reach, `roots` among them.
+    pub(crate) fn reached(&self, roots: impl IntoIterator<Item = usize>) -> Vec<bool> {
+        let successors = self.successors();
+        let mut reached = vec![false; self.preds.len()];
+        let mut stack: Vec<usize> = roots.into_iter().collect();
+        while let Some(p) = stack.pop() {
+            if !std::mem::replace(&mut reached[p], true) {
+                stack.extend_from_slice(&successors[p]);
+            }
+        }
+        reached
+    }
+
+    /// The heads of the negated edges inside a component (`component`).
+    pub(crate) fn negated_inside<'g>(
+        &'g self,
+        component: &'g [usize],
+    ) -> impl Iterator<Item = usize> + 'g {
+        self.edges
+            .iter()
+            .filter(move |&&(h, b, negated)| negated && component[h] == component[b])
+            .map(|&(h, _, _)| h)
+    }
+}
+
 /// For each atom, whether its predicate (name and arity) depends on itself
 /// through the rules of `gp`, directly or through other predicates.
 pub(crate) fn recursive_predicates(gp: &GroundProgram) -> Vec<bool> {
-    let mut index: FxHashMap<(&str, usize), usize> = FxHashMap::default();
-    let predicate: Vec<usize> = gp
-        .atoms()
-        .iter()
-        .map(|atom| {
-            let next = index.len();
-            *index.entry(atom.signature()).or_insert(next)
-        })
-        .collect();
-    let mut edges: Vec<(usize, usize)> = Vec::new();
+    let mut graph = PredGraph::default();
+    let predicate: Vec<usize> = gp.atoms().iter().map(|a| graph.id(a.signature())).collect();
     for r in gp.rules() {
         for l in &r.body {
             if matches!(gp.kinds()[l.atom() as usize], AtomKind::Derived) {
-                edges.push((predicate[r.head as usize], predicate[l.atom() as usize]));
+                let (h, b) = (predicate[r.head as usize], predicate[l.atom() as usize]);
+                // A table's rows repeat an edge many times in a row.
+                if graph.edges.last() != Some(&(h, b, !l.is_positive())) {
+                    graph.edges.push((h, b, !l.is_positive()));
+                }
             }
         }
     }
-    edges.sort_unstable();
-    edges.dedup();
-    let component = strongly_connected(index.len(), &edges);
-    let mut size = vec![0usize; index.len()];
-    for &c in &component {
-        if c != usize::MAX {
-            size[c] += 1;
-        }
-    }
-    let mut recursive: Vec<bool> = component
-        .iter()
-        .map(|&c| c != usize::MAX && size[c] > 1)
-        .collect();
-    for &(u, v) in &edges {
-        if u == v {
-            recursive[u] = true;
-        }
-    }
+    graph.edges.sort_unstable();
+    graph.edges.dedup();
+    let recursive = graph.recursive(&graph.components());
     predicate.iter().map(|&p| recursive[p]).collect()
 }
 

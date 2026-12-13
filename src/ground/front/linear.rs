@@ -34,11 +34,12 @@
 //! evaluation per step, each round visiting every rule (Roulette's diamond
 //! of 3 000 steps took 5 s).
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
 use super::magic::ground_clause;
 use super::normalize::{NormProgram, Sig};
 use super::schedule::{Order, literal_vars, schedule_body};
+use crate::ground::deps::PredGraph;
 use crate::syntax::{Args, Atom, Clause, Literal, Term};
 
 /// Names the predicate of the chains from the bound arguments. Cannot clash
@@ -49,9 +50,10 @@ const REACH_PREFIX: &str = "$r";
 /// in name order, or `None` when no predicate qualifies.
 pub(crate) fn rewrite(norm: &NormProgram) -> Option<(NormProgram, Vec<String>)> {
     let rules_of = norm.rules_by_sig();
+    let own = own_components(norm);
     let plans: Vec<Plan> = rules_of
         .iter()
-        .filter_map(|(sig, rules)| plan(norm, &rules_of, sig, rules))
+        .filter_map(|(sig, rules)| plan(norm, &own, sig, rules))
         .collect();
     if plans.is_empty() {
         return None;
@@ -170,7 +172,7 @@ impl Plan<'_> {
 
 fn plan<'a>(
     norm: &'a NormProgram,
-    rules_of: &FxHashMap<Sig<'a>, Vec<usize>>,
+    own: &FxHashSet<Sig<'a>>,
     sig: &Sig<'a>,
     rules: &[usize],
 ) -> Option<Plan<'a>> {
@@ -219,7 +221,7 @@ fn plan<'a>(
     if pass.iter().all(|p| *p) {
         return None;
     }
-    if !own_component(norm, rules_of, sig) {
+    if !own.contains(sig) {
         return None;
     }
     // Every other use binds the other positions to ground terms.
@@ -270,60 +272,33 @@ fn plan<'a>(
     })
 }
 
-/// Whether `sig` is a recursive component of its own, with no recursive
-/// component through negation anywhere below it.
-pub(in crate::ground) fn own_component<'a>(
-    norm: &'a NormProgram,
-    rules_of: &FxHashMap<Sig<'a>, Vec<usize>>,
-    sig: &Sig<'a>,
-) -> bool {
-    // Each predicate's calls, distinct: the rules of a predicate repeat the
-    // same few calls, and a walk below each repeat was quadratic in them.
-    let calls = |s: &Sig<'a>| -> Vec<(Sig<'a>, bool)> {
-        let mut calls: Vec<(Sig<'a>, bool)> = rules_of.get(s).map_or(Vec::new(), |rules| {
-            rules
-                .iter()
-                .flat_map(|&ri| norm.rules[ri].body.iter())
-                .filter_map(|l| match l {
-                    Literal::Pos(a) => Some((a.signature(), false)),
-                    Literal::Neg(a) => Some((a.signature(), true)),
-                    _ => None,
-                })
-                .collect()
-        });
-        calls.sort_unstable();
-        calls.dedup();
-        calls
-    };
-    let below = |from: &Sig<'a>| -> FxHashSet<Sig<'a>> {
-        let mut seen: FxHashSet<Sig> = FxHashSet::default();
-        let mut stack: Vec<Sig> = calls(from).into_iter().map(|(s, _)| s).collect();
-        while let Some(s) = stack.pop() {
-            if seen.insert(s) {
-                stack.extend(calls(&s).into_iter().map(|(s, _)| s));
-            }
-        }
-        seen
-    };
-    let cone: FxHashSet<Sig> = calls(sig)
-        .into_iter()
-        .map(|(s, _)| s)
-        .filter(|s| s != sig)
-        .flat_map(|s| {
-            let mut b = below(&s);
-            b.insert(s);
-            b
-        })
-        .collect();
-    if cone.contains(sig) {
-        return false;
+/// The predicates of `norm` that are a recursive component of their own,
+/// with no recursive component through negation anywhere below them; a
+/// findall makes no edge here.
+pub(in crate::ground) fn own_components(norm: &NormProgram) -> FxHashSet<Sig<'_>> {
+    let graph = PredGraph::of(&norm.rules, false);
+    let successors = graph.successors();
+    let mut inside = vec![false; graph.preds.len()];
+    for h in graph.negated_inside(&graph.components()) {
+        inside[h] = true;
     }
-    // A negative call from `s` to `t` inside one component: `t` reaches `s`.
-    cone.iter().all(|s| {
-        calls(s)
-            .into_iter()
-            .all(|(t, negative)| !negative || !below(&t).contains(s) && t != *s)
-    })
+    // Whether a negation inside a component lies at or below each node,
+    // each component after those it reads.
+    let mut below = vec![false; graph.preds.len()];
+    let mut own = FxHashSet::default();
+    for comp in graph.sccs() {
+        let under = comp.iter().flat_map(|&v| &successors[v]).any(|&w| below[w]);
+        if let [s] = comp[..]
+            && !under
+        {
+            own.insert(graph.preds[s]);
+        }
+        let at = under || comp.iter().any(|&v| inside[v]);
+        for &v in &comp {
+            below[v] = at;
+        }
+    }
+    own
 }
 
 #[cfg(test)]

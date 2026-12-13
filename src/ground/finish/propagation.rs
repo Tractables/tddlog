@@ -677,7 +677,7 @@ impl<'a> Propagation<'a> {
         if edges.is_empty() {
             return Ok(Vec::new());
         }
-        let component = strongly_connected(2 * n, &edges);
+        let component = strongly_connected(2 * n, || edges.iter().copied());
         let mut members: Vec<Vec<usize>> = Vec::new();
         let mut seen = vec![usize::MAX; 2 * n];
         for v in 0..2 * n {

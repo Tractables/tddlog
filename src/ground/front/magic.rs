@@ -53,6 +53,7 @@ use std::sync::Arc;
 
 use super::normalize::{Driver, Facts, NormProgram, Sig};
 use super::schedule::{Order, literal_vars, schedule_body};
+use crate::ground::deps::PredGraph;
 use crate::syntax::{Atom, Clause, Literal, Name, Term};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -343,38 +344,19 @@ pub(crate) struct Rewritten {
 /// and took up to 47 s top-down.
 fn negation_bounds(norm: &NormProgram, given: &FxHashSet<Sig>) -> bool {
     use crate::syntax::CmpOp;
-    let mut ids: FxHashMap<Sig, usize> = FxHashMap::default();
-    for c in &norm.rules {
-        let n = ids.len();
-        ids.entry(c.heads[0].atom.signature()).or_insert(n);
-    }
-    let mut edges = Vec::new();
-    for c in &norm.rules {
-        let h = ids[&c.heads[0].atom.signature()];
-        for l in &c.body {
-            let sig = match l {
-                Literal::Pos(a) | Literal::Neg(a) => a.signature(),
-                Literal::Collect(c) => (&*c.aux, c.arity),
-                _ => continue,
-            };
-            if let Some(&b) = ids.get(&sig) {
-                edges.push((h, b));
-            }
-        }
-    }
-    let component = crate::ground::deps::strongly_connected(ids.len(), &edges);
-    let of = |a: &Atom| ids.get(&a.signature()).map(|&i| component[i]);
+    let graph = PredGraph::of(&norm.rules, true);
+    let component = graph.components();
+    let recursive = graph.recursive(&component);
+    let of = |a: &Atom| graph.ids.get(&a.signature()).map(|&i| component[i]);
     // The rules of each recursive component.
     let mut rules: FxHashMap<usize, Vec<&Clause>> = FxHashMap::default();
     for c in &norm.rules {
-        let k = component[ids[&c.heads[0].atom.signature()]];
-        if edges
-            .iter()
-            .any(|&(h, b)| component[h] == k && component[b] == k)
-        {
-            rules.entry(k).or_default().push(c);
+        let h = graph.ids[&c.heads[0].atom.signature()];
+        if recursive[h] {
+            rules.entry(component[h]).or_default().push(c);
         }
     }
+    let heads = norm.rules_by_sig();
     let known =
         |t: &Term, outside: &FxHashSet<String>| t.vars().iter().all(|v| outside.contains(v));
     // The variables of `rule`, of the component `k`, whose values atoms
@@ -432,7 +414,9 @@ fn negation_bounds(norm: &NormProgram, given: &FxHashSet<Sig>) -> bool {
     };
     let negates = |rule: &Clause| {
         rule.body.iter().any(|l| match l {
-            Literal::Neg(a) => ids.contains_key(&a.signature()) && !given.contains(&a.signature()),
+            Literal::Neg(a) => {
+                heads.contains_key(&a.signature()) && !given.contains(&a.signature())
+            }
             _ => false,
         })
     };
@@ -607,52 +591,21 @@ type Unread = ((Name, usize), (Name, usize));
 /// aux1_taught_by(A, B)`, which reads `position` again, and the rewrite
 /// grounds them as it did.
 fn stratified(rules: &[Clause], unread: &[Unread]) -> bool {
-    let mut ids: FxHashMap<Sig, usize> = FxHashMap::default();
-    fn id<'n>(ids: &mut FxHashMap<Sig<'n>, usize>, sig: Sig<'n>) -> usize {
-        let n = ids.len();
-        *ids.entry(sig).or_insert(n)
-    }
-    let mut edges = Vec::new();
-    let mut negated = Vec::new();
-    for c in rules {
-        let h = id(&mut ids, c.heads[0].atom.signature());
-        for l in &c.body {
-            match l {
-                Literal::Pos(a) => edges.push((h, id(&mut ids, a.signature()))),
-                Literal::Neg(a) => negated.push((h, id(&mut ids, a.signature()))),
-                Literal::Collect(c) => edges.push((h, id(&mut ids, (&*c.aux, c.arity)))),
-                _ => {}
-            }
-        }
-    }
-    edges.extend_from_slice(&negated);
-    let crossing = |edges: &[(usize, usize)], negated: &[(usize, usize)]| {
-        let component = crate::ground::deps::strongly_connected(ids.len(), edges);
-        let all = negated.iter().all(|&(h, q)| component[h] != component[q]);
-        (all, component)
-    };
-    let (all, component) = crossing(&edges, &negated);
-    if !all {
+    let mut graph = PredGraph::of(rules, true);
+    let component = graph.components();
+    if graph.negated_inside(&component).next().is_some() {
         return false;
     }
-    let mut size: FxHashMap<usize, usize> = FxHashMap::default();
-    for &c in &component {
-        *size.entry(c).or_default() += 1;
-    }
-    let recursive = |d: usize| {
-        component[d] != usize::MAX && (size[&component[d]] > 1 || edges.contains(&(d, d)))
-    };
-    let more: Vec<(usize, usize)> = unread
+    let recursive = graph.recursive(&component);
+    let more: Vec<(usize, usize, bool)> = unread
         .iter()
-        .filter_map(|((d, k), (n, j))| Some((*ids.get(&(d, *k))?, *ids.get(&(n, *j))?)))
-        .filter(|&(d, _)| recursive(d))
+        .filter_map(|((d, k), (n, j))| {
+            Some((*graph.ids.get(&(d, *k))?, *graph.ids.get(&(n, *j))?, true))
+        })
+        .filter(|&(d, _, _)| recursive[d])
         .collect();
-    if more.is_empty() {
-        return true;
-    }
-    edges.extend_from_slice(&more);
-    negated.extend_from_slice(&more);
-    crossing(&edges, &negated).0
+    graph.edges.extend(more);
+    graph.negated_inside(&graph.components()).next().is_none()
 }
 
 /// The rewrite of `norm` ([`rewrite`]), in which a demand of a predicate of

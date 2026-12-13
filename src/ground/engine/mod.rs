@@ -21,6 +21,7 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::deps::PredGraph;
 use super::front::normalize::{Facts, NormProgram, Weights};
 use super::front::schedule::literal_vars;
 use super::{AtomId, GLit, GroundProgram, GroundRule, Prob};
@@ -576,35 +577,27 @@ fn fact_keys(norm: &NormProgram) -> FxHashMap<(&str, usize), Vec<usize>> {
 /// with its internal negative literals left in place, for the compiler's
 /// well-founded treatment.
 fn stratify(g: &Grounder) -> Vec<Vec<PredId>> {
-    let n = g.preds.len();
-    // edges: head depends on body predicate.
-    let mut deps: Vec<Vec<PredId>> = vec![Vec::new(); n];
+    // The nodes are the predicate ids; a switch is read by no edge.
+    let mut graph = PredGraph::default();
+    for p in 0..g.preds.len() as PredId {
+        graph.id(p);
+    }
     for r in &g.rules {
-        let h = r.head.0;
+        let h = r.head.0 as usize;
         for l in &r.body {
-            match l {
-                ILit::Pos(p, _) | ILit::Neg(p, _) => deps[h as usize].push(*p),
-                ILit::Collect(c) => deps[h as usize].push(c.aux),
-                _ => {}
-            }
+            graph.edges.push(match l {
+                ILit::Pos(p, _) => (h, *p as usize, false),
+                ILit::Neg(p, _) => (h, *p as usize, true),
+                ILit::Collect(c) => (h, c.aux as usize, false),
+                _ => continue,
+            });
         }
     }
-    // Each component as Tarjan's stack held it, taken off the top.
-    let mut sccs: Vec<Vec<PredId>> = Vec::new();
-    super::deps::tarjan(
-        n,
-        0..n,
-        |v, (k, _)| {
-            let w = *deps[v].get(*k)?;
-            *k += 1;
-            Some(w as usize)
-        },
-        |comp| sccs.push(comp.iter().rev().map(|&w| w as PredId).collect()),
-    );
-    // Tarjan emits SCCs in reverse topological order of the dependency graph
-    // (a component is emitted after everything it depends on), which is the
-    // evaluation order we want.
-    sccs
+    // Each component after the components it reads, taken off the top of
+    // Tarjan's stack.
+    let sccs = graph.sccs().into_iter();
+    sccs.map(|comp| comp.into_iter().rev().map(|w| w as PredId).collect())
+        .collect()
 }
 
 /// The ground program of `norm`, or [`GroundError::OverBound`] as soon as
