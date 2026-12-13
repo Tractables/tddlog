@@ -4,5 +4,4 @@
 pub(crate) mod eliminate;
 pub(super) mod fact_copies;
 pub(crate) mod guards;
-pub(crate) mod shape;
 pub(super) mod steps;

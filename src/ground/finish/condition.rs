@@ -52,7 +52,7 @@
 //!   left a fact with its clauses: as a derived atom it would make a
 //!   weighted CNF a program that reads a derived atom, which `td` lays out
 //!   right-linear instead of as its decomposition folded
-//!   ([`crate::ground::layout::shape::reads_facts_alone`]); taken, such gates cost
+//!   ([`crate::ground::shape::reads_facts_alone`]); taken, such gates cost
 //!   the weighted CNFs that have them memory or work.
 //! - A row of a table that the rewrite leaves some heads false and others
 //!   not is renormalized over the heads it keeps ([`super::renormalize`]).

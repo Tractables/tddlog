@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::ground::layout::shape::queried_cubes;
+use crate::ground::shape::queried_cubes;
 use crate::ground::program::mix;
 use crate::ground::{AtomId, AtomKind, GLit, GroundProgram, GroundRule, RulesByHead};
 

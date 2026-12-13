@@ -1357,7 +1357,7 @@ are skipped. Several steps have a program in `examples/` that shows them.
    is not `g1 ⇔ g2`), and only gates that nothing reads but other gates
    taken are taken: a gate read elsewhere would make a weighted CNF a
    program that reads a derived atom, which `td` lays out right-linear
-   instead of folded (`ground::layout::shape::reads_facts_alone`).
+   instead of folded (`ground::shape::reads_facts_alone`).
 
    Last, the **renormalization** (`renormalize.rs`). A row of a table, an
    annotated disjunction's chain of switches under one context (one
@@ -1404,7 +1404,7 @@ are skipped. Several steps have a program in `examples/` that shows them.
     within `VISITS_PER_LITERAL` keeps them. A cyclic program is left alone.
 11. **Defined facts** (`defined.rs`, `implied.rs`, `support.rs`), where
     the program is then a CNF over its facts
-    (`ground::layout::shape::clauses_over_facts`: every derived atom a copy of a
+    (`ground::shape::clauses_over_facts`: every derived atom a copy of a
     fact or an atom observed false that nothing reads).
 
     First the clauses of four literals or more that the others imply
@@ -2090,7 +2090,7 @@ The layouts (`Kind`, `build`), each a trial of `auto`:
   links. Alea.jl's caesar is such a program, its key and letters trees of
   decisions that only their sums read.
 
-`ground::layout::shape::nothing_to_order` holds where the derived atoms are one
+`ground::shape::nothing_to_order` holds where the derived atoms are one
 merged component, or one recursive component reads at least half the
 facts (a reachability relation grounded from its source). There no
 indicator cuts anything the component's diagram does not hold, and no

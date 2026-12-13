@@ -5,8 +5,8 @@
 //! `finish/` (with the SAT preprocessing in `finish/sat/`) and `layout/`;
 //! the grounders the front end calls are in `engine/`, and what the stages
 //! share (`program`, `structure`, `tables`, `deps`, `encoding`,
-//! `interned`) is at the top. The passes in the order they run, each with
-//! what it leaves for those after it:
+//! `interned`, `shape`) is at the top. The passes in the order they run,
+//! each with what it leaves for those after it:
 //!
 //! 1. The front end, from the program to a ground program:
 //!    - `terms` (with `library`): compound terms, lists, findalls and the
@@ -82,6 +82,7 @@ mod front;
 mod interned;
 mod layout;
 mod program;
+pub(crate) mod shape;
 pub(crate) mod structure;
 pub(crate) mod tables;
 
@@ -90,7 +91,7 @@ pub(crate) use finish::{cover, rows};
 pub(crate) use front::terms;
 use front::{chain, linear, magic, modes, normalize, relevant, table, unread};
 use layout::{eliminate, fact_copies, steps};
-pub(crate) use layout::{guards, shape};
+pub(crate) use layout::guards;
 
 pub use aig::SweepStats;
 pub use condition::{Backbones, Conditioned};

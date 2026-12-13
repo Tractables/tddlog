@@ -5,7 +5,7 @@
 //! chosen, so that the compile and its vtree see fewer facts and clauses.
 //!
 //! It applies to a program that is a CNF over its facts
-//! ([`crate::ground::layout::shape::clauses_over_facts`]): every derived atom a
+//! ([`crate::ground::shape::clauses_over_facts`]): every derived atom a
 //! copy of a fact, `g :- f` or `g :- \+f`, or an atom observed false that
 //! nothing reads, each of whose rules is the negation of a clause, as a
 //! weighted CNF's program has them and the conditioning leaves them. Each
@@ -130,7 +130,7 @@ struct Cnf {
 pub(in crate::ground) fn eliminate_defined(gp: &mut GroundProgram) -> Option<Defined> {
     if gp.evidence.is_empty()
         || !gp.kinds().contains(&AtomKind::Fact(Prob::HALF))
-        || !crate::ground::layout::shape::clauses_over_facts(gp)
+        || !crate::ground::shape::clauses_over_facts(gp)
     {
         return None;
     }
