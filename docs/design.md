@@ -170,7 +170,7 @@ the formulation and the projection besides its vtree. The modules, in
 | `auto/` | `auto`'s trials: `mod.rs`, the run of the trials in turns, and what it is handed ready (`Ready`: the program with its views in place, `program`'s, that program conditioned, and `families:0`'s layout); `policy.rs`, which trials a program gets, in order, their weights, and when the families trial weighs its searched layout; `trial.rs`, a trial and what it holds |
 | `syntax/` | lexer, parser, AST; `arguments.rs`, `$N` places in a program's text; `lpad.rs`, an LPAD written for cplint read as the program it holds; `dice/`, a Dice program read as the program its symbolic evaluation writes (`tokens.rs`, `syntax.rs`, `values.rs`, `translate.rs`); `circulette.rs`, a Circulette netlist read as its gates' rules with a fault on each logic gate |
 | `network/` | network files read as programs: `mod.rs`, `read` and the program written from a network's tables; `bif.rs`, `hugin.rs`, `xdsl.rs` (with Ace's `.inst` evidence) and `uai.rs` (with `.evid` evidence and Markov networks), the formats; `xml.rs` and `scan.rs`, what they are read with; `rows.rs`, the rows' rescaling and the probabilities' text |
-| `ground/` | `mod.rs`: the pipeline, `GroundOptions`, `ground`, `finish_program`; `program.rs`: `GroundProgram`, `GroundStats`, the shared helpers (`Lists`, `named_atoms`, `mix`); `interned.rs`: `Interned`, distinct lists in one buffer; `encoding.rs`: `Encoding`, what a rewrite through indicators records of its copies, links, codes and sibling groups; the passes in order: `terms.rs` (with `library.rs`, ProbLog's library clauses and `call/N`), `table.rs`, `noisy_or.rs`, `normalize.rs`, `relevant.rs`, `unread.rs`, `chain.rs`, `linear.rs`, `magic.rs`, `modes.rs` (ProbLog's call modes), `engine/` (with `lists.rs`, probabilistic findalls, and `topdown.rs`, top-down grounding), `schedule.rs` (body order, shared by the engine and the rewrites), `simplify.rs`, `values.rs` (variables held as bits written over their values), `negation.rs` (negated atoms unfolded), `inline.rs`, `aig.rs` (the and-inverter graph of the gates, structural hashing and SAT sweeping), `structure.rs` (the `Structure` kept with the program) over `exclusive.rs` (the exclusive sets) and `tables.rs` (`Tables`), `contexts.rs`, `rows.rs` (row classes and switch sharing), `cover.rs`, `condition.rs` (with `propagation.rs`, the unit propagation it and `detach.rs` drive, and `renormalize.rs`), `preprocess/` (`backbone.rs` and `sat.rs`, a CDCL solver; `implied.rs`, `defined.rs` with `support.rs`), `detach.rs`; the layouts' rewrites: `eliminate.rs` (linear recursion), `guards.rs` and `steps.rs` (`decision`'s), `fact_copies.rs` (`td`'s separator copies); `deps.rs`: derived SCCs, cyclicity, internal negation, merged components; `shape.rs`: the program's shape, which `auto` picks its trials by |
+| `ground/` | `mod.rs`: the pipeline, `GroundOptions`, `ground`, `finish_program`; at the top, what the stages share: `program.rs`: `GroundProgram`, `GroundStats`, the shared helpers (`Lists`, `named_atoms`, `mix`); `interned.rs`: `Interned`, distinct lists in one buffer; `encoding.rs`: `Encoding`, what a rewrite through indicators records of its copies, links, codes and sibling groups; `structure.rs`: the `Structure` kept with the program, over `tables.rs` (`Tables`); `deps.rs`: derived SCCs, cyclicity, internal negation, merged components; `shape.rs`: the program's shape, which `auto` picks its trials by; the passes by stage, in order: `front/`, the front end: `lowering.rs` (with `library.rs`, ProbLog's library clauses and `call/N`), `table_route.rs`, `normalize.rs`, `relevant.rs`, `unread.rs`, `chain.rs`, `linear.rs`, `magic.rs`, `modes.rs` (ProbLog's call modes), `schedule.rs` (body order, shared by the engine and the rewrites); `engine/`, the grounders the front end calls: `mod.rs`, the stratum driver; `terms.rs`, symbols and interned ground terms; `builtins.rs`, the built-ins' solutions; `relation.rs`, a predicate's tuples and their indexes; `compile.rs`, `walk.rs`, `levels.rs`, `output.rs`: a clause compiled, a rule's body walked, a stratum grounded level by level, the ground program assembled; `lists.rs`, probabilistic findalls; `topdown.rs`, top-down grounding; `finish/`: `simplify.rs`, `values.rs` (variables held as bits written over their values), `noisy_or.rs`, `exclusive.rs` (the exclusive sets), `negation.rs` (negated atoms unfolded), `inline.rs`, `aig.rs` (the and-inverter graph of the gates, structural hashing and SAT sweeping), `contexts.rs`, `rows.rs` (row classes and switch sharing), `cover.rs`, `condition.rs` (with `propagation.rs`, the unit propagation it and `detach.rs` drive, and `renormalize.rs`), `detach.rs`, `sat/` (`backbone.rs` and `solver.rs`, a CDCL solver; `implied.rs`, `defined.rs` with `support.rs`); `layout/`, the layouts' rewrites: `eliminate.rs` (linear recursion), `guards.rs` and `steps.rs` (`decision`'s), `fact_copies.rs` (`td`'s separator copies) |
 | `indicators/` | `mod.rs`: `introduce`, which fills the program's `Encoding` through `name` in steps (what the program reads, `Reads`, with the binary reads, `Bits`; the copies, `Copies`; the rules' bodies over them, `Bodies`; the bits' rules; the links, with the tables' rows as their readers' clauses), `clause_links`, and `name` and `name_once`, the copies that the names of `program` and `decision` are read through; `tables.rs`: clause tables; `splits.rs`: table splits and units |
 | `vtree/` | `mod.rs`: `Kind`, `Layout`, `build`; `graph.rs`: interaction graph, its eliminations (min-fill, weighted min-fill, in a given order), an elimination order annealed, the minor-min-width bound, fact orders; `forest.rs`, `cost.rs`: the forest and its layout cost; `td.rs` with `separators.rs` (its separator copies, tested in `tests/copies.rs`), `closed.rs` with `order.rs`, `families.rs` with `nest.rs` (a group's block), `decision.rs` (with the names of its tree's contexts, of the atoms read outside it and of the atoms read beside those): the strategies' layouts; `naming.rs`: `program`'s order, `window_profile`, the order and the boundaries a run is cut into windows by, and `chained`, the wide bodies written as chains along `program`'s order |
 | `tp/` | `mod.rs`: `CompileError`, `Projection`, `Formulation`; `compile.rs`: `Compilation` (in parts: the fixpoint's state, the encoding by variable, the projection's scopes, the dying formulas, the dynamic search's schedule) and `Compiled`, with `ForQueries`, what the query phase takes over; `factoring.rs`, `clauses.rs`, `none_of.rs`, `rows.rs`: rule application, the clause memo, the level-by-level builder, a table's link from its models; `tie.rs`: readers of a clause table tied; `template.rs`: queries answered by another query's formula; `aft.rs`: negation through recursion; `cone.rs`: ancestor cones; `backend.rs`: diagram operations, minimization; `settle.rs`: which of the cuts of `program` and `decision` keep their names, and the copies of the others composed away; `scope.rs`, `projector.rs`: the scopes formulas live on (`VtreeScope`, `ScopeTable`) and the projection of the vtree that makes them; `stats.rs`: the compile's counters; `trace.rs`: `CompileTrace`, each component's compile as a trace records it; `tests/`: the dynamic search, dying formulas, resumption, the primal's update, the clause memo and projection on vtrees of their own |
@@ -226,7 +226,7 @@ The parser reads ProbLog without cut:
   a query or an evidence of one of them asks for its answers;
 - the predicates ProbLog's libraries write as clauses, in those clauses,
   which the grounder adds where the program calls them
-  (`ground/library.rs`): the random selections select_uniform/4 and
+  (`ground/front/library.rs`): the random selections select_uniform/4 and
   select_weighted/4,5, and
   `library(apply)`'s maplist/2 to /5, foldl/4 to /6, include/3, exclude/3
   and partition/4, and where the program loads it, `library(aggregate)`'s
@@ -497,8 +497,9 @@ fail. tddlog keeps no such numbering, so the two orders can differ where
 a goal mixes certain and probabilistic reads.
 Rules must be range restricted, but for variables a demand binds; a body
 is reordered so that binding literals come first and switches last, as
-they bind nothing and reject no binding (`ground/schedule.rs`, shared by
-the grounder and the magic rewrite). A findall's result and the element
+they bind nothing and reject no binding (`ground/front/schedule.rs`,
+shared by the grounder and the magic rewrite). A findall's result and the
+element
 of a `memberchk/2` wait for the literals written before them that bind
 them: called with a free element, `memberchk/2` binds the list's first
 item. Where the grounder joins a body, the
@@ -1862,22 +1863,22 @@ The layouts (`Kind`, `build`), each a trial of `auto`:
   order holds every fact alive on a root path.
 
   There the fold also copies separator facts (`separators.rs`,
-  `ground/fact_copies.rs`), and the program `td` compiles is the one with
-  the copies (`Prepared::lay_out`; `tddlog --ground --vtree td` prints
-  it). The atoms that cross a unit of the fold (a bag's subtree, or a join
-  of some of its children) read the facts outside it, its separator, and
-  the evidence's level at the unit's root holds a node per function of
-  the separator that an assignment of the unit leaves, which can be many
-  more than the separator's points. A copy of a separator fact, of
-  probability one half, laid atop the unit, is read in the fact's place by
-  the crossing atoms and tied to the fact by two clauses observed false,
-  whose weight `P(e)` takes back out; the unit's root level then holds at
-  most a node per point of the copies. The rule (`CopyRule::ON`) copies a
-  unit where the facts its crossing atoms read inside it, and the parts of
-  their rules outside it, are each at least twice its separator, and where
-  the unit holds at most four times as many facts as the separator:
-  copying every unit lost instances of circuits' weighted CNFs that the
-  rule answers.
+  `ground/layout/fact_copies.rs`), and the program `td` compiles is the
+  one with the copies (`Prepared::lay_out`; `tddlog --ground --vtree td`
+  prints it). The atoms that cross a unit of the fold (a bag's subtree, or
+  a join of some of its children) read the facts outside it, its
+  separator, and the evidence's level at the unit's root holds a node per
+  function of the separator that an assignment of the unit leaves, which
+  can be many more than the separator's points. A copy of a separator
+  fact, of probability one half, laid atop the unit, is read in the fact's
+  place by the crossing atoms and tied to the fact by two clauses observed
+  false, whose weight `P(e)` takes back out; the unit's root level then
+  holds at most a node per point of the copies. The rule (`CopyRule::ON`)
+  copies a unit where the facts its crossing atoms read inside it, and the
+  parts of their rules outside it, are each at least twice its separator,
+  and where the unit holds at most four times as many facts as the
+  separator: copying every unit lost instances of circuits' weighted CNFs
+  that the rule answers.
 
   The decomposition is a min-degree elimination where that reaches the
   graph's lower bound on the width (`minor_min_width`), else a min-fill
